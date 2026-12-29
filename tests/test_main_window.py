@@ -163,6 +163,17 @@ class WindowTests(unittest.TestCase):
         self.window.undo_filter("chP")
         self.assertEqual(self.masked_area(), 19 * 19)
 
+    # -- Voxel size ---------------------------------------------------------
+
+    def test_results_use_the_unrounded_voxel_size(self):
+        path = str(self.folder / "calibrated.tif")
+        tifffile.imwrite(path, np.full((6, 40, 40), 9, dtype=np.uint8), imagej=True,
+                         resolution=(10.8738, 10.8738), metadata={"axes": "ZYX", "unit": "um"})
+        self.window.ui.listWidget_images.addItem(path)
+        self.select(2)
+        self.assertAlmostEqual(float(self.window.ui.lineEdit_pixel_size_X.text()),
+                               1 / 10.8738, places=6)
+
     # -- Slice range --------------------------------------------------------
 
     def test_slice_range_covers_deep_stacks_and_resets(self):

@@ -28,7 +28,7 @@ class TifTests(unittest.TestCase):
         self.assertEqual(len(image.channels), 1)
         np.testing.assert_array_equal(image.channels[0], data.transpose(0, 2, 1))
         self.assertAlmostEqual(image.voxel_size[2], 0.7)
-        self.assertTrue(image.metadata_found)
+        self.assertEqual(image.dimensions, (5, 4, 3))  # width, height, depth
 
     def test_channels_are_separated(self):
         data = np.arange(3 * 2 * 4 * 5, dtype=np.uint8).reshape(3, 2, 4, 5)  # Z, C, Y, X
@@ -38,10 +38,38 @@ class TifTests(unittest.TestCase):
         for c in range(2):
             np.testing.assert_array_equal(image.channels[c], data[:, c].transpose(0, 2, 1))
 
+    def load_calibrated(self, unit, pixels_per_unit=(10.623103, 5.0), spacing=0.7):
+        metadata = {"axes": "ZYX", "spacing": spacing}
+        if unit is not None:
+            metadata["unit"] = unit
+        tifffile.imwrite(self.path, np.zeros((3, 4, 5), dtype=np.uint8), imagej=True,
+                         resolution=pixels_per_unit, metadata=metadata)
+        return image_io.load_image(self.path)
+
+    def test_voxel_size_is_read_from_the_file(self):
+        for unit in ("micron", "um", "\\u00B5m"):
+            with self.subTest(unit=unit):
+                image = self.load_calibrated(unit)
+                np.testing.assert_allclose(image.voxel_size, (1 / 10.623103, 0.2, 0.7), rtol=1e-6)
+                self.assertEqual(image.assumed_axes, ())
+
+    def test_other_length_units_are_converted(self):
+        image = self.load_calibrated("nm", pixels_per_unit=(0.01, 0.01), spacing=700)
+        np.testing.assert_allclose(image.voxel_size, (0.1, 0.1, 0.7), rtol=1e-6)
+
+    def test_uncalibrated_files_use_the_defaults_and_say_so(self):
+        for unit in (None, "pixel"):
+            with self.subTest(unit=unit):
+                image = self.load_calibrated(unit, pixels_per_unit=(72, 72))
+                np.testing.assert_allclose(image.voxel_size, (0.1, 0.1, 0.7))
+                self.assertEqual(image.assumed_axes, ("X", "Y"))
+
     def test_missing_metadata_is_reported(self):
         tifffile.imwrite(self.path, np.zeros((3, 4, 5), dtype=np.uint8),
                          metadata=None, photometric="minisblack")
-        self.assertFalse(image_io.load_image(self.path).metadata_found)
+        image = image_io.load_image(self.path)
+        self.assertEqual(image.voxel_size, (0.1, 0.1, 1.0))
+        self.assertEqual(image.assumed_axes, ("X", "Y", "Z"))
 
 
 class CziTests(unittest.TestCase):

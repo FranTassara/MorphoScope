@@ -799,11 +799,15 @@ class MyMainWindow(QMainWindow):
         self.current_metadata_voxel_size = image.voxel_size
         self.current_metadata_dimension = image.dimensions
         
-        if not image.metadata_found:
+        if image.assumed_axes:
+            sizes = dict(zip("XYZ", image.voxel_size))
+            assumed = ", ".join(f"{axis} = {sizes[axis]:g} µm" for axis in image.assumed_axes)
             QMessageBox.warning(
                 None, 
-                "Metadata Warning", 
-                "No metadata found. Using default values."
+                "Voxel Size Not Found", 
+                f"The file does not contain its voxel size. Using default values:\n"
+                f"{assumed}\n\n"
+                f"Correct them before processing: every result in µm depends on them."
             )
         
         if not file_path.endswith(".czi"):
@@ -984,9 +988,10 @@ class MyMainWindow(QMainWindow):
         self.ui.lineEdit_image_size_X.setText(str(image_size_x))
         self.ui.lineEdit_image_size_Y.setText(str(image_size_y))
         self.ui.lineEdit_image_size_Z.setText(str(image_size_z))
-        self.ui.lineEdit_pixel_size_X.setText(f"{voxel_size_x:.3f}")
-        self.ui.lineEdit_pixel_size_Y.setText(f"{voxel_size_y:.3f}")
-        self.ui.lineEdit_pixel_size_Z.setText(f"{voxel_size_z:.3f}")
+        # process() reads these fields, so rounding here would round the results
+        self.ui.lineEdit_pixel_size_X.setText(f"{voxel_size_x:.6g}")
+        self.ui.lineEdit_pixel_size_Y.setText(f"{voxel_size_y:.6g}")
+        self.ui.lineEdit_pixel_size_Z.setText(f"{voxel_size_z:.6g}")
         
         # Start from the full stack (a QSpinBox stops at 99 unless told otherwise)
         for spin_box in (self.ui.spinBox_zmin, self.ui.spinBox_zmax):

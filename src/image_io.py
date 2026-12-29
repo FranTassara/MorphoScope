@@ -10,7 +10,7 @@ Author: Francisco Tassara
 
 import logging
 from dataclasses import dataclass
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 import numpy as np
 import tifffile
@@ -38,15 +38,16 @@ class LoadedImage:
     padding : Tuple[int, int]
         Columns and rows of zeros added before the image (x, y). Subtract them
         from a loaded coordinate to obtain the coordinate in the original file.
-    metadata_found : bool
-        False when a TIF has no ImageJ metadata and default values were used
+    assumed_axes : Tuple[str, ...]
+        Axes ('X', 'Y', 'Z') whose voxel size was not in the file, so that
+        voxel_size holds the default of Config for them
     """
     channels: List[np.ndarray]
     channel_names: List[str]
     voxel_size: Tuple[float, float, float]
     dimensions: Tuple[int, int, int]
     padding: Tuple[int, int] = (0, 0)
-    metadata_found: bool = True
+    assumed_axes: Tuple[str, ...] = ()
 
 
 def _channel_names(num_channels: int) -> List[str]:
@@ -115,9 +116,33 @@ def load_czi(file_path: str) -> LoadedImage:
     )
 
 
+# Micrometers per unit, as ImageJ writes it. Some tifffile versions return the
+# micro sign as the literal text \u00B5.
+_MICROMETERS_PER_UNIT = {
+    "micron": 1.0, "microns": 1.0, "um": 1.0, "\u00b5m": 1.0, "\u03bcm": 1.0, "\\u00b5m": 1.0,
+    "nm": 1e-3, "mm": 1e3, "cm": 1e4,
+}
+
+
+def _tif_pixel_size(tiff: tifffile.TiffFile, tag_name: str, unit: float) -> Optional[float]:
+    """Pixel size in micrometers from a resolution tag (pixels per unit), or None."""
+    tag = tiff.pages[0].tags.get(tag_name)
+    if tag is None:
+        return None
+    pixels, units = tag.value
+    if pixels <= 0 or units <= 0:
+        return None
+    return unit * units / pixels
+
+
 def load_tif(file_path: str) -> LoadedImage:
     """
     Load a 2D, 3D or 4D TIFF file, reading ImageJ metadata when available.
+
+    The voxel size is read only from files calibrated in a unit of length by
+    ImageJ/Fiji. Other TIFs usually carry a printing resolution (72 dpi) that
+    says nothing about the sample; for them the defaults of Config are used and
+    listed in assumed_axes.
 
     Raises
     ------
@@ -127,16 +152,17 @@ def load_tif(file_path: str) -> LoadedImage:
     logger.info(f"Loading TIF file: {file_path}")
 
     with tifffile.TiffFile(file_path) as tiff:
-        imagej_metadata = tiff.imagej_metadata
-        metadata_found = imagej_metadata is not None
-        if metadata_found:
-            num_channels = imagej_metadata.get('channels', 1)
-            voxel_size_z = float(imagej_metadata.get('spacing', Config.DEFAULT_VOXEL_SIZE_Z))
-            logger.debug(f"ImageJ metadata: {num_channels} channels, z-spacing: {voxel_size_z} µm")
-        else:
-            logger.warning("No ImageJ metadata found. Using default values.")
-            num_channels = 1
-            voxel_size_z = Config.DEFAULT_VOXEL_SIZE_Z
+        imagej_metadata = tiff.imagej_metadata or {}
+        num_channels = imagej_metadata.get('channels', 1)
+        unit = _MICROMETERS_PER_UNIT.get(str(imagej_metadata.get('unit', '')).lower())
+
+        voxel_size_x = voxel_size_y = voxel_size_z = None
+        if unit is not None:
+            voxel_size_x = _tif_pixel_size(tiff, 'XResolution', unit)
+            voxel_size_y = _tif_pixel_size(tiff, 'YResolution', unit)
+        if imagej_metadata.get('spacing'):
+            # Without a known unit the spacing is taken as micrometers
+            voxel_size_z = abs(float(imagej_metadata['spacing'])) * (unit or 1.0)
 
         full_image = tiff.asarray()
 
@@ -164,15 +190,28 @@ def load_tif(file_path: str) -> LoadedImage:
         )
 
     channels = [channel.transpose(0, 2, 1) for channel in channels]  # -> (Z, X, Y)
-    zlim, height, width = channels[0].shape
+    zlim, width, height = channels[0].shape
 
-    logger.info(f"✓ TIF file loaded successfully: {width}x{height}x{zlim}")
+    found = {'X': voxel_size_x, 'Y': voxel_size_y, 'Z': voxel_size_z}
+    defaults = {'X': Config.DEFAULT_VOXEL_SIZE_X, 'Y': Config.DEFAULT_VOXEL_SIZE_Y,
+                'Z': Config.DEFAULT_VOXEL_SIZE_Z}
+    # A single slice has no spacing to miss
+    assumed_axes = tuple(axis for axis, size in found.items()
+                         if size is None and not (axis == 'Z' and zlim == 1))
+    voxel_size = tuple(defaults[axis] if size is None else size
+                       for axis, size in found.items())
+    if assumed_axes:
+        logger.warning(f"No voxel size in the file for {', '.join(assumed_axes)}. "
+                       f"Using default values.")
+
+    logger.info(f"✓ TIF file loaded successfully: {width}x{height}x{zlim}, "
+                f"voxel: {voxel_size[0]:.4f}x{voxel_size[1]:.4f}x{voxel_size[2]:.4f} µm")
     return LoadedImage(
         channels=channels,
         channel_names=_channel_names(num_channels),
-        voxel_size=(Config.DEFAULT_VOXEL_SIZE_X, Config.DEFAULT_VOXEL_SIZE_Y, voxel_size_z),
+        voxel_size=voxel_size,
         dimensions=(width, height, zlim),
-        metadata_found=metadata_found,
+        assumed_axes=assumed_axes,
     )
 
 
