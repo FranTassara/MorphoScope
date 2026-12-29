@@ -185,15 +185,13 @@ $$m_x = \frac{\sum_i x_i \cdot C_f(x_i, y_i, z_i)}{M}$$
 
 $$\text{3D Spread} = \bar{\sigma}_x \times \bar{\sigma}_y \times \bar{\sigma}_z$$
 
-**Note**: The supplementary material of Petsakou et al. (2015) defines the global Y and Z spreads as the weighted average of the local typical deviations, $\sum_i \sigma_y(x_i) \cdot C_f(x_i, y_i, z_i) / M$. The MATLAB script used to validate MorphoScope (`spread_updated.m`) averages the variances and then takes the square root, and MorphoScope does the same. This value is always equal to or greater than the published expression, so spreads calculated in different ways should not be compared.
-
 #### Axonal Volume (Integrated Intensity)
 
 Total fluorescent material:
 
 $$M = \sum_i C_f(x_i, y_i, z_i)$$
 
-This is the sum of the intensities of all the voxels, in arbitrary units, as in the MATLAB script. The published "M" also multiplies by the voxel volume (δx · δy · δz). That factor does not change the spreads, but it matters when comparing M between images with different voxel sizes: multiply it by the voxel volume in that case.
+This is the sum of the intensities of all the voxels, in arbitrary units. To compare it between images with different voxel sizes, multiply it by the voxel volume (δx · δy · δz).
 
 #### Geometric Volume
 
