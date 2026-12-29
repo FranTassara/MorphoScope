@@ -132,12 +132,12 @@ The analysis pipeline follows these steps:
 
 5. **Global Spread Metrics**
    - X-spread: Intensity-weighted standard deviation along X-axis
-   - Y-spread: Weighted average of local Y typical deviations
-   - Z-spread: Weighted average of local Z typical deviations
+   - Y-spread: Square root of the intensity-weighted average of the local Y variances
+   - Z-spread: Square root of the intensity-weighted average of the local Z variances
    - **3D spread**: Product of X, Y, and Z spreads (σ̄ₓ × σ̄ᵧ × σ̄_z)
 
 6. **Volume and Fluorescence Metrics**
-   - **Axonal volume (M)**: Sum of all intensity values × voxel volume (total fluorescent material)
+   - **Axonal volume (M)**: Sum of all intensity values (total fluorescent material)
    - **Geometric volume**: Physical volume of occupied voxels in µm³
    - **Fluorescence density**: Intensity normalized by occupied area
 
@@ -167,31 +167,33 @@ These are intensity-weighted standard deviations at each X slice.
 
 #### Global Spreads
 
-**Y-axis and Z-axis global spreads** — weighted averages of local spreads:
+**Y-axis and Z-axis global spreads** — square root of the intensity-weighted average of the local variances:
 
-$$\bar{\sigma}_y = \frac{\sum_i \sigma_y(x_i) \cdot C_f(x_i, y_i, z_i) \cdot \delta x \cdot \delta y \cdot \delta z}{M}$$
+$$\bar{\sigma}_y = \sqrt{\frac{\sum_i \sigma_y(x_i)^2 \cdot C_f(x_i, y_i, z_i)}{M}}$$
 
-$$\bar{\sigma}_z = \frac{\sum_i \sigma_z(x_i) \cdot C_f(x_i, y_i, z_i) \cdot \delta x \cdot \delta y \cdot \delta z}{M}$$
+$$\bar{\sigma}_z = \sqrt{\frac{\sum_i \sigma_z(x_i)^2 \cdot C_f(x_i, y_i, z_i)}{M}}$$
 
 **X-axis global spread** — typical deviation of the entire distribution along X:
 
-$$\bar{\sigma}_x = \sqrt{\frac{\sum_i (x_i - m_x)^2 \cdot C_f(x_i, y_i, z_i) \cdot \delta x \cdot \delta y \cdot \delta z}{M}}$$
+$$\bar{\sigma}_x = \sqrt{\frac{\sum_i (x_i - m_x)^2 \cdot C_f(x_i, y_i, z_i)}{M}}$$
 
 where the intensity-weighted center of mass along X is:
 
-$$m_x = \frac{\sum_i x_i \cdot C_f(x_i, y_i, z_i) \cdot \delta x \cdot \delta y \cdot \delta z}{M}$$
+$$m_x = \frac{\sum_i x_i \cdot C_f(x_i, y_i, z_i)}{M}$$
 
 **3D Spread** — final metric combining all three axes:
 
 $$\text{3D Spread} = \bar{\sigma}_x \times \bar{\sigma}_y \times \bar{\sigma}_z$$
 
+**Note**: The supplementary material of Petsakou et al. (2015) defines the global Y and Z spreads as the weighted average of the local typical deviations, $\sum_i \sigma_y(x_i) \cdot C_f(x_i, y_i, z_i) / M$. The MATLAB script used to validate MorphoScope (`spread_updated.m`) averages the variances and then takes the square root, and MorphoScope does the same. This value is always equal to or greater than the published expression, so spreads calculated in different ways should not be compared.
+
 #### Axonal Volume (Integrated Intensity)
 
-Total fluorescent material, equivalent to "M" in Petsakou et al.:
+Total fluorescent material:
 
-$$M = \sum_i C_f(x_i, y_i, z_i) \cdot \delta x \cdot \delta y \cdot \delta z$$
+$$M = \sum_i C_f(x_i, y_i, z_i)$$
 
-This represents the total amount of fluorescent signal, weighted by voxel volume.
+This is the sum of the intensities of all the voxels, in arbitrary units, as in the MATLAB script. The published "M" also multiplies by the voxel volume (δx · δy · δz). That factor does not change the spreads, but it matters when comparing M between images with different voxel sizes: multiply it by the voxel volume in that case.
 
 #### Geometric Volume
 
@@ -227,7 +229,7 @@ Where:
 |--------|-------------|
 | C_f(x,y,z) | Fluorescence intensity at voxel (x,y,z) |
 | δx, δy, δz | Voxel dimensions (spacing between points) in µm |
-| M | Axonal volume (total integrated intensity × voxel volume) |
+| M | Axonal volume (total integrated intensity) |
 | P_y, P_z | Intensity-weighted mean positions (3D curve) |
 | σ_y, σ_z | Local typical deviations at each x position |
 | σ̄_x, σ̄_y, σ̄_z | Global spreads along each axis |
@@ -239,7 +241,7 @@ Where:
 ⚠️ **Important**: These are not simple standard deviations:
 
 1. **Intensity-weighted**: Bright regions contribute more to the measurements
-2. **Asymmetric treatment**: X-axis uses global variance, while Y and Z use averaged local variances
+2. **Asymmetric treatment**: X-axis uses the global standard deviation, while Y and Z use the square root of the averaged local variances
 3. **Curved structures**: The 3D mean curve accounts for non-linear axonal paths
 4. **Normalized by mass**: Global spreads are normalized by total fluorescence (M)
 
@@ -272,7 +274,7 @@ Results are exported to CSV with the following columns:
 | Spread z [µm] | Z-axis spread in physical units | µm |
 | Spread x*y [µm²] | Product of X and Y spreads | µm² |
 | Spread x*y*z [µm³] | 3D spread in physical units | µm³ |
-| Axonal Volume (integrated intensity) | Sum of all intensity values × voxel volume | AU × µm³ |
+| Axonal Volume (integrated intensity) | Sum of all intensity values | AU |
 | Geometric volume [µm³] | Physical volume of occupied voxels | µm³ |
 | Fluorescence_px [AU/pixel] | Mean intensity per occupied pixel | AU/pixel |
 | Fluorescence_um [AU/µm²] | Mean intensity per physical area | AU/µm² |
