@@ -289,6 +289,21 @@ Results are exported to CSV with the following columns:
 
 - **Fluorescence Density**: Concentration of fluorescent signal. Useful for ensuring comparable staining (PDF) between experimental and control samples.
 
+## Threshold sweep
+
+The complexity depends on the threshold. `scripts/threshold_sweep.py` measures how much: it takes the quantification records and repeats each one with the same image, filters, polygon and slices, changing only the threshold.
+
+```bash
+python scripts/threshold_sweep.py results_records -o sweep.csv
+```
+
+The thresholds are 0.5, 0.75, 1, 1.25, 1.5, 2 and 3 times two references: the value of the Triangle method for that image (`triangle`) and the threshold of the quantification (`record`). The table has one row per record, reference and factor, with the absolute threshold, σ̄_x × σ̄_y, both spreads, and the number of voxels and pixels above the threshold inside the polygon.
+
+- `reproduces_record` is `True` when the recorded threshold gives the recorded result again. It is only filled in the row of the `record` reference with factor 1.
+- In 8-bit images the intensities are integers, so close factors can select the same voxels and give identical rows.
+- If the images are not next to the records, use `--images FOLDER`. They are recognized by their content, even if they were renamed.
+- `--factors` and `--references` change the thresholds, and `--processors 8,10` restricts the script to some logical processors. See `--help`.
+
 ## Contributing
 
 Contributions are welcome! Please feel free to submit a Pull Request. For major changes:
