@@ -28,6 +28,7 @@ from typing import Dict, List, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from records import file_sha256
+from results_table import read_table
 
 IMAGE_EXTENSIONS = (".czi", ".tif", ".lsm")
 KEY_COLUMNS = ("blind_filename", "original_filename", "condition", "brain", "sha256", "original_folder")
@@ -57,24 +58,15 @@ def brain_from_name(filename: str) -> str:
 
 def read_sheet(path: str) -> Dict[str, Dict[str, str]]:
     """Rows of the sheet of conditions, by file name. Accepts the CSV files of Excel."""
-    content = Path(path).read_bytes()
-    try:
-        text = content.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        text = content.decode("cp1252")
-    lines = text.splitlines()
-    delimiter = max(",;\t", key=lines[0].count) if lines else ","
-    reader = csv.DictReader(lines, delimiter=delimiter)
-    if not {"filename", "condition"} <= set(reader.fieldnames or []):
+    table = read_table(path)
+    if not table or not {"filename", "condition"} <= set(table[0]):
         raise ValueError(f'{path} needs the columns "filename" and "condition"')
     rows = {}
-    for row in reader:
-        name = (row["filename"] or "").strip()
-        if not name:
-            continue
+    for row in table:
+        name = row["filename"]
         if name in rows:
             raise ValueError(f"{name} is repeated in the sheet")
-        rows[name] = {key: (row.get(key) or "").strip() for key in ("condition", "brain")}
+        rows[name] = {"condition": row["condition"], "brain": row.get("brain", "")}
     return rows
 
 

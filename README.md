@@ -304,6 +304,25 @@ The condition is read from the file names (ZT2, ZT14...). If the names do not ha
 - With several operators, give each one the same copies in a separate folder, and let each one save their own CSV file.
 - The copies are identical to the originals, so they keep the metadata of the microscope, which may include the original name. MorphoScope does not show it, but ZEN and Fiji do: do not open the copies with other programs until the quantification is finished.
 
+## Agreement between operators
+
+When two or more operators have quantified the same blind copies, `scripts/operator_agreement.py` compares their results:
+
+```bash
+python scripts/operator_agreement.py --key private/key.csv -o agreement Ana=ana/results.csv Luis=luis/results.csv
+```
+
+Run it when every operator has finished, because it reveals the conditions. It compares σ̄_x × σ̄_y in µm² (`--metric` chooses another column) and writes in the folder `agreement`:
+
+- `icc.csv`: ICC(2,1), absolute agreement, with its 95% confidence interval. The value with all the images also grows with the difference between conditions, so the values within each condition are the strict ones. The `brain_bootstrap` interval resamples whole brains: prefer it when there are two hemispheres per brain.
+- `bland_altman.csv` and `bland_altman.png`: for each pair of operators, bias and 95% limits of agreement, as a difference and as a ratio. Use the ratio if the disagreement grows with the size of the value. The confidence intervals treat the images as independent.
+- `conditions.csv`: difference between the two conditions for each operator, with one value per brain (mean of its hemispheres), Welch's 95% confidence interval and p-value, and Hedges' g. The rows of two operators (`Ana - Luis`) tell whether the difference between conditions depends on who measured.
+- `measurements.csv`: the values that were used.
+
+Only the images quantified by all the operators are used; the others are listed. An operator with two rows for the same image must delete the discarded one. If the folders of records are next to the CSV files, the script also checks that the operators used the same filters, channel and voxel size.
+
+With two or three operators, the confidence interval of the ICC is wide: report it together with the value.
+
 ## Threshold sweep
 
 The complexity depends on the threshold. `scripts/threshold_sweep.py` measures how much: it takes the quantification records and repeats each one with the same image, filters, polygon and slices, changing only the threshold.

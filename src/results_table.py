@@ -8,6 +8,7 @@ Author: Francisco Tassara
 """
 
 import csv
+import io
 import os
 from typing import Dict, List
 
@@ -59,6 +60,39 @@ def ensure_table(path: str) -> None:
             csv.writer(csv_file).writerow(COLUMNS)
     elif "Image filename" not in _read_header(path):
         raise ValueError(f"{os.path.basename(path)} is not a MorphoScope results file.")
+
+
+def read_table(path: str) -> List[Dict[str, str]]:
+    """
+    Rows of any CSV file with a header, also if Excel saved it (with semicolons
+    or without UTF-8). Empty cells are empty strings.
+    """
+    with open(path, "rb") as csv_file:
+        content = csv_file.read()
+    try:
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = content.decode("cp1252")
+    header = text.split("\n", 1)[0]
+    reader = csv.DictReader(io.StringIO(text, newline=""), delimiter=max(",;\t", key=header.count))
+    return [{key: (row[key] or "").strip() for key in reader.fieldnames}
+            for row in reader if any(row[key] for key in reader.fieldnames)]
+
+
+def read_results(path: str) -> List[Dict[str, str]]:
+    """
+    Rows of a results file of any version, with the keys of COLUMNS.
+
+    Raises
+    ------
+    ValueError
+        If it is not a MorphoScope results file
+    """
+    if "Image filename" not in _read_header(path):
+        raise ValueError(f"{os.path.basename(path)} is not a MorphoScope results file.")
+    names = {**COLUMNS, **_OLD_COLUMNS}
+    return [{names[name]: value for name, value in row.items() if name in names}
+            for row in read_table(path)]
 
 
 def append_row(path: str, values: Dict[str, object]) -> None:
