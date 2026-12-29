@@ -210,7 +210,7 @@ $$\text{Fluorescence}_{\mu m^2} = \frac{\sum_{(x,y) \in \Omega} \max_z(C_f(x,y,z
 
 Where:
 - max_z(C_f(x,y,z)) is the maximum intensity Z-projection
-- $\Omega$ is the set of pixels where intensity > $T_{triangle}$ (Triangle threshold).
+- $\Omega$ is the set of pixels inside the ROI where intensity > $T_{triangle}$ (Triangle threshold, computed only with the pixels inside the ROI).
 - N_occupied is the number of pixels in $\Omega$ (pixels above threshold).
 - δx, δy are voxel dimensions in µm
 

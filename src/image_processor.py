@@ -77,18 +77,25 @@ class ImageProcessor:
     
     def calculate_fluorescence(
         self, 
-        image_3d: np.ndarray
+        image_3d: np.ndarray,
+        roi_mask: Optional[np.ndarray] = None
     ) -> Tuple[float, float]:
         """
         Calculate normalized fluorescence density from maximum Z-projection.
         
-        Fluorescence is computed as total intensity normalized by the ROI area,
-        providing both pixel-based and physical (µm²) measurements.
+        Fluorescence is computed as total intensity normalized by the area above
+        the threshold, in both pixels and physical units (µm²).
         
         Parameters
         ----------
         image_3d : np.ndarray
-            3D image stack (any shape compatible with processing) with background already masked
+            3D image stack with the slices along the first axis. Pixels outside
+            the ROI may already be set to zero.
+        roi_mask : np.ndarray, optional
+            Boolean 2D mask of the pixels inside the ROI. Only they enter the
+            histogram of the threshold: the zeros outside the polygon are not
+            background, and counting them would make the result depend on how
+            tightly the polygon was drawn. Without a mask, every pixel is used.
         
         Returns
         -------
@@ -106,6 +113,11 @@ class ImageProcessor:
         #total_intensity = np.sum(image_3d)
 
         projection_z = np.max(image_3d, axis=0)  # Max projection
+        if roi_mask is not None:
+            projection_z = projection_z[roi_mask]  # 1D: only the pixels inside
+            if projection_z.size == 0:
+                logger.warning("The ROI contains no pixels.")
+                return 0.0, 0.0
         # Check if image is empty before thresholding to avoid errors
         if np.max(projection_z) == 0:
             logger.warning("Max projection is empty (all zeros).")
@@ -113,7 +125,6 @@ class ImageProcessor:
 
         try:
             thresh_val = threshold_triangle(projection_z)
-            print(thresh_val)
         except Exception as e:
             # Fallback for edge cases (e.g., extremely low contrast)
             logger.warning(f"Threshold calculation failed: {e}. Defaulting to > 0.")

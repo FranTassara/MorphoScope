@@ -633,6 +633,7 @@ class MyMainWindow(QMainWindow):
         self.temp_points = []
         self.polygon_points = []
         self.AArea = 0.0
+        self.roi_mask = None  # Pixels inside the polygon, without padding
         
         # Image data
         self.current_image_filepath = None
@@ -1379,6 +1380,7 @@ class MyMainWindow(QMainWindow):
             self.roi = None
         self.polygon_points = []
         self.AArea = 0.0
+        self.roi_mask = None
         self.complexity_channel = None
         self.fluor_channel = None
     
@@ -1483,6 +1485,10 @@ class MyMainWindow(QMainWindow):
         slices = plasticity_image.shape[0]
         logger.info(f"ROI mask created: {np.sum(mask)} pixels, "
                    f"{slices} slices = {np.sum(mask) * slices} total voxels")
+        
+        # The polygon may extend over the padding, which is not part of the image
+        self.roi_mask = np.zeros_like(mask)
+        self.roi_mask[self.current_image_region] = mask[self.current_image_region]
         
         masked_plasticity_image = apply_mask(plasticity_image, mask)
         self.complexity_channel = masked_plasticity_image
@@ -1675,7 +1681,8 @@ class MyMainWindow(QMainWindow):
                 logger.info("Calculating fluorescence for second channel")
                 
                 fluor_px, fluor_um = processor.calculate_fluorescence(
-                    masked_image_fluor
+                    masked_image_fluor,
+                    self.roi_mask
                 )
                 
                 results['fluorescence_px'] = fluor_px
