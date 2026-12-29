@@ -38,7 +38,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from agreement import bland_altman, bootstrap_icc, icc_2_1, welch
-from records import load_record, records_folder
+from records import find_record, load_record
 from results_table import COLUMNS, read_results, read_table
 
 METRICS = {key: name for name, key in COLUMNS.items()
@@ -88,12 +88,22 @@ def read_operator(name: str, path: str, metric: str) -> Tuple[Dict[str, float], 
     return values, {row["image_filename"]: row.get("record_id", "") for row in rows}
 
 
+def excluded_images(operators: Dict[str, str], text: str) -> Dict[str, List[str]]:
+    """Images with a text in their observation, and the operators who wrote it."""
+    excluded: Dict[str, List[str]] = {}
+    for name, path in operators.items():
+        for row in read_results(path):
+            if text.lower() in row.get("observation", "").lower():
+                excluded.setdefault(row["image_filename"], []).append(name)
+    return excluded
+
+
 def processing(csv_path: str, record_id: str) -> Optional[str]:
     """Choices of a quantification that should be the same for all the operators."""
-    found = list(Path(records_folder(csv_path)).glob(f"*_{record_id}.json")) if record_id else []
-    if not found:
+    path = find_record(csv_path, record_id)
+    if path is None:
         return None
-    record = load_record(str(found[0]))
+    record = load_record(path)
     steps = [{key: value for key, value in step.items() if key != "threshold"} for step in record["steps"]]
     voxel = [record["voxel_size_um"][axis]["value"] for axis in "xyz"]
     return json.dumps([record["channel"], steps, voxel], sort_keys=True)
@@ -189,7 +199,7 @@ def write_rows(path: str, rows: List[Dict[str, Any]]) -> None:
 
 
 def analyze(operators: Dict[str, str], key: Dict[str, Dict[str, str]], metric: str,
-            pair: Optional[List[str]], output: str) -> List[str]:
+            pair: Optional[List[str]], output: str, exclude: Optional[str] = None) -> List[str]:
     """
     Write every file of the analysis.
 
@@ -203,12 +213,16 @@ def analyze(operators: Dict[str, str], key: Dict[str, Dict[str, str]], metric: s
     """
     names, warnings = list(operators), []
     data = {name: read_operator(name, path, metric) for name, path in operators.items()}
+    excluded = excluded_images(operators, exclude) if exclude else {}
     images = []
     for name, (values, _) in data.items():
         unknown = sorted(set(values) - set(key))
         if unknown:
             warnings.append(f"{name}: these images are not in the key and were ignored: {', '.join(unknown)}")
     for image in sorted(key):
+        if image in excluded:
+            warnings.append(f"{image} was excluded by {', '.join(excluded[image])}")
+            continue
         missing = [name for name in names if not data[name][0].get(image, math.nan) > 0]
         if missing:
             warnings.append(f"{image} was left out: no valid value from {', '.join(missing)}")
@@ -325,6 +339,8 @@ def main(arguments: Optional[List[str]] = None) -> int:
                         help="column to compare (default: %(default)s)")
     parser.add_argument("--conditions", nargs=2, metavar=("A", "B"),
                         help="conditions to compare, as A - B (default: the two in the key)")
+    parser.add_argument("--exclude", metavar="TEXT",
+                        help="leave out the images that any operator marked with this text in the observation")
     parser.add_argument("--overwrite", action="store_true", help="replace the results of a previous analysis")
     options = parser.parse_args(arguments)
 
@@ -341,7 +357,8 @@ def main(arguments: Optional[List[str]] = None) -> int:
         parser.error(f"{options.output} already has {', '.join(existing)} (use --overwrite to replace them)")
 
     try:
-        warnings = analyze(operators, read_key(options.key), options.metric, options.conditions, options.output)
+        warnings = analyze(operators, read_key(options.key), options.metric, options.conditions,
+                           options.output, options.exclude)
     except (OSError, ValueError) as error:
         parser.exit(2, f"The analysis was not done: {error}\n")
     print(f"\nResults in {options.output}")

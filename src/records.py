@@ -156,6 +156,15 @@ def save_record(record: Dict[str, Any], csv_path: str) -> str:
     return path
 
 
+def find_record(csv_path: str, record_id: str) -> Optional[str]:
+    """Record of a row of a results file, or None if it is not in its folder."""
+    if not record_id:
+        return None
+    folder = records_folder(csv_path)
+    names = os.listdir(folder) if os.path.isdir(folder) else []
+    return next((os.path.join(folder, name) for name in names if name.endswith(f"_{record_id}.json")), None)
+
+
 def find_image(record: Dict[str, Any], record_path: str) -> Optional[str]:
     """
     Look for the image of a record where MorphoScope leaves it: in the folder

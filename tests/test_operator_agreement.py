@@ -201,6 +201,19 @@ class ScriptTests(unittest.TestCase):
         self.assertIn("not in the key and were ignored: other.czi", errors)
         self.assertEqual(len(self.read("measurements.csv")), 22)
 
+    def test_images_marked_by_an_operator_are_excluded(self):
+        rows = [{"image_filename": image, "spread_xy_um": value,
+                 "observation": "Rota, NO cuantificar" if image == "img_04.czi" else ""}
+                for image, value in self.truth.items()]
+        (self.folder / "Luis.csv").unlink()
+        for row in rows:
+            results_table.append_row(str(self.folder / "Luis.csv"), row)
+        self.assertNotIn("img_04.czi", self.run_script()[2])
+        code, _, errors = self.run_script("--exclude", "no cuantificar", "--overwrite")
+        self.assertEqual(code, 0)
+        self.assertIn("img_04.czi was excluded by Luis", errors)
+        self.assertNotIn("img_04.czi", {row["blind_filename"] for row in self.read("measurements.csv")})
+
     def test_an_image_with_two_rows_is_rejected(self):
         results_table.append_row(str(self.folder / "Ana.csv"), {"image_filename": "img_03.czi", "spread_xy_um": 9})
         code, _, errors = self.run_script()

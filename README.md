@@ -304,6 +304,16 @@ The condition is read from the file names (ZT2, ZT14...). If the names do not ha
 - With several operators, give each one the same copies in a separate folder, and let each one save their own CSV file.
 - The copies are identical to the originals, so they keep the metadata of the microscope, which may include the original name. MorphoScope does not show it, but ZEN and Fiji do: do not open the copies with other programs until the quantification is finished.
 
+## Applying the filters afterwards
+
+The records keep the polygon and the slices, so the images can be quantified without filters and filtered later:
+
+```bash
+python scripts/reprocess_results.py ana/results.csv -o ana_3percent.csv --filters percent:3
+```
+
+The result is the same as applying the filters in the window. The filters are applied in the order in which they are written: `percent:3` (percentage of the maximum), `triangle`, `gaussian:1` (sigma) and `median:3` (size). They replace those of the original quantification. The script uses the rows of the CSV, so a quantification whose row was deleted is left out. It writes a new CSV with its records and does not modify the original files. The fluorescence is not calculated.
+
 ## Agreement between operators
 
 When two or more operators have quantified the same blind copies, `scripts/operator_agreement.py` compares their results:
@@ -319,7 +329,7 @@ Run it when every operator has finished, because it reveals the conditions. It c
 - `conditions.csv`: difference between the two conditions for each operator, with one value per brain (mean of its hemispheres), Welch's 95% confidence interval and p-value, and Hedges' g. The rows of two operators (`Ana - Luis`) tell whether the difference between conditions depends on who measured.
 - `measurements.csv`: the values that were used.
 
-Only the images quantified by all the operators are used; the others are listed. An operator with two rows for the same image must delete the discarded one. If the folders of records are next to the CSV files, the script also checks that the operators used the same filters, channel and voxel size.
+Only the images quantified by all the operators are used; the others are listed. An operator with two rows for the same image must delete the discarded one. `--exclude TEXT` also leaves out the images that any operator marked with that text in the observation, for example because the sample was damaged. If the folders of records are next to the CSV files, the script also checks that the operators used the same filters, channel and voxel size.
 
 With two or three operators, the confidence interval of the ICC is wide: report it together with the value.
 
