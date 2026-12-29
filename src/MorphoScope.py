@@ -599,6 +599,7 @@ class MyMainWindow(QMainWindow):
         # ROI selection
         self.ui.pushButton_roi.clicked.connect(self.enable_polygonal_roi_creation)
         self.ui.pushButton_apply_roi.clicked.connect(self.apply_roi_mask)
+        self.ui.graphWidget.view.scene().sigMouseClicked.connect(self.add_vertex)
         
         # Image display controls
         self.ui.comboBox_channel_selector.currentIndexChanged.connect(self.update_display)
@@ -859,10 +860,7 @@ class MyMainWindow(QMainWindow):
             self.ui.pushButton_roi.setStyleSheet("")
         
         # Remove existing ROI
-        self.clear_polygonal_roi()
-        if self.roi is not None:
-            self.ui.graphWidget.removeItem(self.roi)
-            self.roi = None
+        self.discard_roi()
         
         logger.info("✓ Application state reset")
     
@@ -926,10 +924,7 @@ class MyMainWindow(QMainWindow):
             self.ui.pushButton_roi.setEnabled(True)
             self.ui.pushButton_roi.setStyleSheet("")
         
-        self.clear_polygonal_roi()
-        if self.roi is not None:
-            self.ui.graphWidget.removeItem(self.roi)
-            self.roi = None
+        self.discard_roi()
         
         # Load image based on file extension
         try:
@@ -993,6 +988,10 @@ class MyMainWindow(QMainWindow):
         self.ui.lineEdit_pixel_size_Y.setText(f"{voxel_size_y:.3f}")
         self.ui.lineEdit_pixel_size_Z.setText(f"{voxel_size_z:.3f}")
         
+        # Start from the full stack (a QSpinBox stops at 99 unless told otherwise)
+        for spin_box in (self.ui.spinBox_zmin, self.ui.spinBox_zmax):
+            spin_box.setMaximum(image_size_z - 1)
+        self.ui.spinBox_zmin.setValue(0)
         self.ui.spinBox_zmax.setValue(image_size_z - 1)
         
         # Display image
@@ -1168,6 +1167,7 @@ class MyMainWindow(QMainWindow):
         # Save filtered image and update display
         self.current_image_data[channel_index] = image
         self.update_display()
+        self.refresh_roi_mask()
         
         logger.info(f"✓ Filter applied successfully to channel {channel_index}")
     
@@ -1216,6 +1216,7 @@ class MyMainWindow(QMainWindow):
             self.original_image_data = None
         
         self.update_display()
+        self.refresh_roi_mask()
         
         logger.info(f"✓ Filter undone for channel {channel_index}")
     
@@ -1242,8 +1243,8 @@ class MyMainWindow(QMainWindow):
         """
         logger.info("Enabling polygonal ROI creation")
         
+        self.discard_roi()
         self.creating_roi = True
-        self.temp_points = []
         
         # Create scatter plot for vertices
         self.vertex_scatter = pyqtgraph.ScatterPlotItem(
@@ -1252,9 +1253,6 @@ class MyMainWindow(QMainWindow):
             brush=pyqtgraph.mkBrush(255, 0, 0, 150)
         )
         self.ui.graphWidget.addItem(self.vertex_scatter)
-        
-        # Connect mouse click event
-        self.ui.graphWidget.view.scene().sigMouseClicked.connect(self.add_vertex)
         
         # Override keyboard event handler
         self.ui.graphWidget.keyPressEvent = self.handle_key_press
@@ -1359,6 +1357,33 @@ class MyMainWindow(QMainWindow):
         self.temp_points = []
     
     
+    def discard_roi(self):
+        """
+        Remove the polygon together with everything derived from it.
+        
+        Called when the image changes or a new polygon is started, so that a
+        measurement can never use the polygon or the data of a previous one.
+        """
+        self.clear_polygonal_roi()
+        if self.roi is not None:
+            self.ui.graphWidget.removeItem(self.roi)
+            self.roi = None
+        self.polygon_points = []
+        self.AArea = 0.0
+        self.complexity_channel = None
+        self.fluor_channel = None
+    
+    
+    def refresh_roi_mask(self):
+        """
+        Apply the ROI again after the polygon or the filters have changed.
+        
+        Does nothing while there is no applied ROI.
+        """
+        if self.roi is not None and self.complexity_channel is not None:
+            self.apply_roi_mask()
+    
+    
     def apply_roi_mask(self):
         """
         Apply the defined ROI mask to the selected channels.
@@ -1378,6 +1403,8 @@ class MyMainWindow(QMainWindow):
         - Mask is 2D, replicated across all Z slices
         - Masked regions are set to zero
         - Original images remain unchanged (copies are masked)
+        - It runs again by itself when the polygon is moved or a filter is
+          applied or undone (see refresh_roi_mask)
         
         Raises
         ------
@@ -1396,23 +1423,26 @@ class MyMainWindow(QMainWindow):
                 )
                 return
             
-            # Close polygon automatically
-            self.temp_points.append(self.temp_points[0])
             self.roi = pyqtgraph.PolyLineROI(
                 self.temp_points, 
                 closed=True, 
                 pen=pyqtgraph.mkPen('g', width=2)
             )
             self.ui.graphWidget.addItem(self.roi)
+            self.clear_polygonal_roi()
+            
+            # Moving the polygon or one of its vertices updates the mask
+            self.roi.sigRegionChangeFinished.connect(self.refresh_roi_mask)
         
         # Deactivate ROI creation mode
         self.creating_roi = False
         self.ui.pushButton_roi.setEnabled(True)
         self.ui.pushButton_roi.setStyleSheet("")
         
-        # Get ROI vertices
-        roi_positions = self.roi.getLocalHandlePositions()
-        vertices = [(pos.x(), pos.y()) for name, pos in roi_positions]
+        # Get ROI vertices in image coordinates (handle positions are relative to
+        # the ROI, which has its own offset once it has been dragged)
+        handles = [self.roi.mapToParent(pos) for name, pos in self.roi.getLocalHandlePositions()]
+        vertices = [(pos.x(), pos.y()) for pos in handles]
         
         # Calculate area and store vertices
         polygon = np.array(vertices + [vertices[0]])  # Close polygon
@@ -1728,7 +1758,11 @@ class MyMainWindow(QMainWindow):
         """
         # Check if image is loaded
         if not hasattr(self, 'complexity_channel') or self.complexity_channel is None:
-            QMessageBox.warning(self, "No Image", "Please load an image first.")
+            QMessageBox.warning(
+                self, 
+                "No ROI Applied", 
+                "Please select an image, draw a ROI and click 'Apply ROI' first."
+            )
             return False
         
         # Check if ROI is defined
@@ -1754,15 +1788,15 @@ class MyMainWindow(QMainWindow):
         z_start = self.ui.spinBox_zmin.value()
         z_end = self.ui.spinBox_zmax.value()
         
-        if z_start >= z_end:
+        if z_start > z_end:
             QMessageBox.warning(
                 self, 
                 "Invalid Z Range", 
-                f"Z start ({z_start}) must be less than Z end ({z_end})."
+                f"Z start ({z_start}) cannot be greater than Z end ({z_end})."
             )
             return False
         
-        if z_end > self.complexity_channel.shape[0]:
+        if z_end >= self.complexity_channel.shape[0]:
             QMessageBox.warning(
                 self, 
                 "Invalid Z Range",
