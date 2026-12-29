@@ -37,6 +37,16 @@ class ThresholdTests(unittest.TestCase):
         self.assertGreater(threshold, 5)
         self.assertLess(threshold, 180)
 
+    def test_triangle_ignores_the_padding(self):
+        rng = np.random.default_rng(0)
+        image = rng.poisson(5, size=(5, 60, 60)).astype(np.uint8)
+        image[:, 20:30, 20:30] = 180
+        padded = np.zeros((5, 60, 100), dtype=np.uint8)
+        padded[:, :, 20:80] = image
+        region = (slice(0, 60), slice(20, 80))
+        self.assertEqual(pp.triangle_threshold(padded, region), pp.triangle_threshold(image))
+        self.assertNotEqual(pp.triangle_threshold(padded), pp.triangle_threshold(image))
+
 
 class FilterTests(unittest.TestCase):
     def test_median_does_not_mix_slices(self):

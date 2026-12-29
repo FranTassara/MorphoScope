@@ -641,6 +641,7 @@ class MyMainWindow(QMainWindow):
         self.current_metadata_channel = None
         self.current_metadata_dimension = None
         self.current_metadata_voxel_size = None
+        self.current_image_region = None  # Image without padding
         
         # Processed channels
         self.complexity_channel = None
@@ -798,6 +799,7 @@ class MyMainWindow(QMainWindow):
         self.current_metadata_channel = image.channel_names
         self.current_metadata_voxel_size = image.voxel_size
         self.current_metadata_dimension = image.dimensions
+        self.current_image_region = image.region
         
         if image.assumed_axes:
             sizes = dict(zip("XYZ", image.voxel_size))
@@ -845,6 +847,7 @@ class MyMainWindow(QMainWindow):
         self.current_metadata_channel = None
         self.current_metadata_dimension = None
         self.current_metadata_voxel_size = None
+        self.current_image_region = None  # Image without padding
         
         # Re-enable channel selectors
         self.ui.comboBox_plasticityChannel.setEnabled(True)
@@ -881,6 +884,7 @@ class MyMainWindow(QMainWindow):
         self.current_metadata_channel = None
         self.current_metadata_dimension = None
         self.current_metadata_voxel_size = None
+        self.current_image_region = None  # Image without padding
         self.ui.graphWidget.clear()
     
     
@@ -1134,7 +1138,7 @@ class MyMainWindow(QMainWindow):
 
         elif selected_filter == "Automatic Threshold":
             try:
-                thresh_val = triangle_threshold(image)
+                thresh_val = triangle_threshold(image, self.current_image_region)
                 image = apply_threshold(image, thresh_val)
                 logger.info(f"Applied Automatic Threshold (Triangle): > {thresh_val:.2f}")
                 QMessageBox.information(self, "Filter Applied", f"Automatic Triangle Threshold applied.\nValue: {thresh_val:.2f}")

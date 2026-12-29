@@ -7,7 +7,7 @@ modified. Coordinates are (x, y) in pixels of the loaded stack.
 Author: Francisco Tassara
 """
 
-from typing import Sequence, Tuple
+from typing import Optional, Sequence, Tuple
 
 import numpy as np
 from matplotlib.path import Path as MPLPath
@@ -32,14 +32,24 @@ def percent_of_max_threshold(stack: np.ndarray, percent: float) -> float:
     return (percent / 100.0) * np.max(stack)
 
 
-def triangle_threshold(stack: np.ndarray) -> float:
+def triangle_threshold(
+    stack: np.ndarray,
+    region: Optional[Tuple[slice, slice]] = None
+) -> float:
     """
     Absolute threshold given by the Triangle method.
 
-    It uses the histogram of the whole stack it receives. MorphoScope calls it
-    before applying the region of interest, so the value depends on the entire
-    channel and includes the zeros added to non-square CZI files.
+    Parameters
+    ----------
+    stack : np.ndarray
+        Complete channel, before applying the polygon
+    region : Tuple[slice, slice], optional
+        Part of the stack that comes from the file (LoadedImage.region). The
+        zeros added to non-square CZI files are not background: counting them
+        would raise the peak of the histogram and shift the threshold.
     """
+    if region is not None:
+        stack = stack[(slice(None),) + tuple(region)]
     return threshold_triangle(stack)
 
 

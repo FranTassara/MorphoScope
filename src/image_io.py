@@ -38,6 +38,9 @@ class LoadedImage:
     padding : Tuple[int, int]
         Columns and rows of zeros added before the image (x, y). Subtract them
         from a loaded coordinate to obtain the coordinate in the original file.
+    original_size : Tuple[int, int] or None
+        Size (width, height) of the image in the file, without padding.
+        None means that there is no padding.
     assumed_axes : Tuple[str, ...]
         Axes ('X', 'Y', 'Z') whose voxel size was not in the file, so that
         voxel_size holds the default of Config for them
@@ -47,7 +50,15 @@ class LoadedImage:
     voxel_size: Tuple[float, float, float]
     dimensions: Tuple[int, int, int]
     padding: Tuple[int, int] = (0, 0)
+    original_size: Optional[Tuple[int, int]] = None
     assumed_axes: Tuple[str, ...] = ()
+
+    @property
+    def region(self) -> Tuple[slice, slice]:
+        """Slices along x and y that select the image and leave the padding out."""
+        width, height = self.original_size or self.dimensions[:2]
+        x_start, y_start = self.padding
+        return slice(x_start, x_start + width), slice(y_start, y_start + height)
 
 
 def _channel_names(num_channels: int) -> List[str]:
@@ -113,6 +124,7 @@ def load_czi(file_path: str) -> LoadedImage:
         voxel_size=voxel_size,
         dimensions=(max_dim, max_dim, zlim),
         padding=(x_start, y_start),
+        original_size=(width_px, height_px),
     )
 
 

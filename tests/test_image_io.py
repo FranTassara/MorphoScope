@@ -29,6 +29,7 @@ class TifTests(unittest.TestCase):
         np.testing.assert_array_equal(image.channels[0], data.transpose(0, 2, 1))
         self.assertAlmostEqual(image.voxel_size[2], 0.7)
         self.assertEqual(image.dimensions, (5, 4, 3))  # width, height, depth
+        self.assertEqual(image.region, (slice(0, 5), slice(0, 4)))
 
     def test_channels_are_separated(self):
         data = np.arange(3 * 2 * 4 * 5, dtype=np.uint8).reshape(3, 2, 4, 5)  # Z, C, Y, X
@@ -99,6 +100,15 @@ class CziTests(unittest.TestCase):
         x_pad, y_pad = image.padding
         self.assertEqual(image.channels[1][2, 7 + x_pad, 3 + y_pad], data[1, 2, 3, 7])
         self.assertEqual(image.channels[1].sum(), data[1].sum())
+
+    def test_region_selects_exactly_the_original_image(self):
+        for height in (4, 5):  # even and odd amount of padding
+            with self.subTest(height=height):
+                data = np.arange(1, 3 * height * 9 + 1, dtype=np.uint16).reshape(1, 3, height, 9)
+                image = self.load(data)
+                x, y = image.region
+                np.testing.assert_array_equal(
+                    image.channels[0][:, x, y], data[0].transpose(0, 2, 1))
 
     def test_square_images_are_not_padded(self):
         image = self.load(np.ones((1, 2, 5, 5), dtype=np.uint8))
