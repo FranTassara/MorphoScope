@@ -6,6 +6,7 @@ messages, and the log goes to a temporary folder.
 """
 
 import csv
+import json
 import os
 import sys
 import tempfile
@@ -215,6 +216,81 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(record["software"]["morphoscope"], config.Config.VERSION)
         self.assertEqual(record["input"]["filename"], "textured.tif")
         self.assertEqual(record["observation"], "señal débil")
+
+    def open_record(self, record_path, image_path=""):
+        """Click "Load record", choosing these files in the dialogs."""
+        with mock.patch.object(MorphoScope.QFileDialog, "getOpenFileName",
+                               side_effect=[(str(record_path), ""), (str(image_path), "")]):
+            self.window.open_record()
+
+    def measure_textured_image(self):
+        self.add_textured_image()
+        self.window.ui.comboBox_fluoChannel.setCurrentIndex(1)
+        self.filter("Gaussian Blur", 0.8)
+        self.filter("Automatic Threshold", None)
+        self.draw([(6.3, 7.1), (35.8, 9.4), (33.2, 41.7), (4.9, 30.2)])
+        self.window.ui.spinBox_zmin.setValue(1)
+        self.window.ui.spinBox_zmax.setValue(6)
+        self.window.ui.lineEdit_pixel_size_X.setText("0.123456789")
+        self.window.ui.textEdit_observation.setPlainText("first")
+        self.window.process()
+        return self.records()[0]
+
+    def assert_same_measurement(self):
+        first, second = (load_record(str(path)) for path in self.records())
+        for key in ("input", "voxel_size_um", "channel", "steps", "threshold", "polygon",
+                    "z_range", "results", "fluorescence", "observation"):
+            self.assertEqual(first[key], second[key], key)
+        self.assertNotEqual(first["record_id"], second["record_id"])
+
+    def test_loading_a_record_repeats_it_in_a_new_window(self):
+        record_path = self.measure_textured_image()
+        csv_path = self.window.csv_file_path
+        self.window = MorphoScope.MyMainWindow()
+        with mock.patch.object(MorphoScope.QInputDialog, "getText", return_value=("results", True)):
+            self.open_record(record_path)
+        self.assertEqual(os.path.normpath(self.window.csv_file_path), os.path.normpath(csv_path))
+        self.assertEqual(self.messages[-1], ("information", "Record Loaded"))
+        self.window.process()
+        self.assertEqual(len(self.rows()), 2)
+        self.assert_same_measurement()
+
+    def test_loading_a_record_replaces_the_current_state(self):
+        record_path = self.measure_textured_image()
+        self.filter("Gaussian Blur", 3.0)
+        self.window.roi.setPos((2, 2))
+        self.window.ui.spinBox_zmin.setValue(4)
+        self.open_record(record_path)
+        self.window.process()
+        self.assert_same_measurement()
+
+    def test_filters_of_a_loaded_record_can_be_undone(self):
+        self.open_record(self.measure_textured_image())
+        self.window.undo_filter("chP")
+        np.testing.assert_array_equal(self.window.current_image_data[0],
+                                      self.window.current_image.channels[0])
+        self.assertEqual(self.window.filter_steps, {})
+
+    def test_a_renamed_image_is_accepted_and_another_one_is_not(self):
+        record_path = self.measure_textured_image()
+        renamed = self.folder / "renamed.tif"
+        (self.folder / "textured.tif").rename(renamed)
+        self.open_record(record_path, self.folder / "a.tif")
+        self.assertEqual(self.messages[-1], ("critical", "Record Not Loaded"))
+        self.open_record(record_path, renamed)
+        self.assertEqual(self.messages[-1], ("information", "Record Loaded"))
+        self.assertEqual(os.path.basename(self.window.current_image_filepath), "renamed.tif")
+
+    def test_the_recorded_threshold_prevails_and_the_change_is_reported(self):
+        record_path = self.measure_textured_image()
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        record["steps"][1]["threshold"] = 60.0
+        record["fluorescence"]["steps"][1]["threshold"] = 60.0
+        record_path.write_text(json.dumps(record), encoding="utf-8")
+        self.open_record(record_path)
+        self.assertIn(("warning", "Thresholds Have Changed"), self.messages)
+        measured = self.window.complexity_channel
+        self.assertGreater(measured[measured > 0].min(), 60)
 
     def test_canceled_filters_are_not_recorded(self):
         self.window.ui.comboBox_filter_type_chP.setCurrentText("Gaussian Blur")

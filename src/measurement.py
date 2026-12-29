@@ -4,22 +4,47 @@ Repeat a quantification from its record, without the graphical interface.
 Author: Francisco Tassara
 """
 
-from typing import Any, Dict
+import math
+from typing import Any, Dict, List, Tuple
 
 import numpy as np
 
 from image_io import LoadedImage
 from image_processor import ImageProcessor
-from preprocessing import apply_mask, crop_z, polygon_mask, run_step
+from preprocessing import apply_mask, crop_z, polygon_mask, run_step, step_threshold
 from records import to_loaded
 
 
-def filtered_channel(image: LoadedImage, record: Dict[str, Any]) -> np.ndarray:
-    """Channel of the record after its filters, with the recorded thresholds."""
-    stack = image.channels[record["channel"] - 1]
-    for step in record["steps"]:
+def apply_recorded_steps(
+    image: LoadedImage,
+    channel: int,
+    steps: List[Dict[str, Any]]
+) -> Tuple[np.ndarray, List[str]]:
+    """
+    Apply the filters of a record to a channel, with the recorded thresholds.
+
+    Parameters
+    ----------
+    channel : int
+        Counted from 1, as in the record
+
+    Returns
+    -------
+    Tuple[np.ndarray, List[str]]
+        The filtered stack, and a description of each threshold that would be
+        different if it were calculated now (for example, because the record
+        comes from a version with another definition of the threshold)
+    """
+    stack = image.channels[channel - 1]
+    changes = []
+    for step in steps:
+        if step.get("threshold") is not None:
+            current = step_threshold(stack, step, image.region)
+            if not math.isclose(current, step["threshold"], rel_tol=1e-6):
+                changes.append(f"channel {channel}, {step['filter']}: "
+                               f"{step['threshold']:g} recorded, {current:g} now")
         stack, _ = run_step(stack, step, image.region)
-    return stack
+    return stack, changes
 
 
 def measure_stack(stack: np.ndarray, image: LoadedImage, record: Dict[str, Any]) -> Dict[str, float]:
@@ -47,4 +72,5 @@ def repeat_measurement(image: LoadedImage, record: Dict[str, Any]) -> Dict[str, 
     Dict[str, float]
         Unrounded results, with the same keys as record["results"]
     """
-    return measure_stack(filtered_channel(image, record), image, record)
+    stack, _ = apply_recorded_steps(image, record["channel"], record["steps"])
+    return measure_stack(stack, image, record)

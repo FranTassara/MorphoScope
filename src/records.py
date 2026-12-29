@@ -156,6 +156,19 @@ def save_record(record: Dict[str, Any], csv_path: str) -> str:
     return path
 
 
+def find_image(record: Dict[str, Any], record_path: str) -> Optional[str]:
+    """
+    Look for the image of a record where MorphoScope leaves it: in the folder
+    that contains the records folder, or next to the record itself.
+    """
+    folder = os.path.dirname(os.path.abspath(record_path))
+    for candidate in (os.path.dirname(folder), folder):
+        path = os.path.join(candidate, record["input"]["filename"])
+        if os.path.isfile(path):
+            return path
+    return None
+
+
 def load_record(path: str) -> Dict[str, Any]:
     """
     Read a record.

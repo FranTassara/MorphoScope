@@ -26,6 +26,7 @@ The algorithm is based on the research published in:
 - **Dual-channel analysis**: Separate channels for morphology and protein quantification
 - **Batch processing**: Process multiple images sequentially
 - **CSV export**: Export all measurements to spreadsheet-compatible format
+- **Quantification records**: Save every parameter of each measurement and load it again to repeat it
 
 ## Installation
 
@@ -246,6 +247,16 @@ This approach is specifically designed for **curved, non-uniform neuronal projec
 
 ## Output Format
 
+### Quantification records
+
+Each quantification also writes a JSON file in a folder next to the CSV (`results.csv` → `results_records/`). It contains everything needed to repeat the measurement: file name and SHA-256 of the image, channel, filters in order with their parameters, method and absolute value of the threshold, polygon vertices in pixels of the original file, slice range (counted from 0, both ends included), voxel size and its origin, version of MorphoScope, date, and the unrounded results.
+
+To repeat a measurement, click **Load record** and choose the JSON file. MorphoScope restores the image, filters, polygon and slices; then click **Process image and save**. The recorded thresholds are used as they are, even if the method that calculates them has changed.
+
+The last column of the CSV, `Record ID`, tells which record belongs to each row. CSV files created by earlier versions keep their own columns.
+
+### Results table
+
 Results are exported to CSV with the following columns:
 
 | Column | Description | Units |
@@ -266,6 +277,7 @@ Results are exported to CSV with the following columns:
 | Fluorescence_px [AU/pixel] | Mean intensity per occupied pixel | AU/pixel |
 | Fluorescence_um [AU/µm²] | Mean intensity per physical area | AU/µm² |
 | Observation | User notes | — |
+| Record ID | Identifier of the quantification record | — |
 
 ### Metric Interpretation
 

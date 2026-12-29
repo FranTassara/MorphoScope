@@ -63,6 +63,17 @@ def apply_median(stack: np.ndarray, size: int) -> np.ndarray:
     return np.stack([median_filter(plane, size=size) for plane in stack], axis=0)
 
 
+def step_threshold(
+    stack: np.ndarray,
+    step: Dict[str, Any],
+    region: Optional[Tuple[slice, slice]] = None
+) -> float:
+    """Calculate the absolute threshold of a "percent_of_max" or "triangle" step."""
+    if step["filter"] == "triangle":
+        return float(triangle_threshold(stack, region))
+    return float(percent_of_max_threshold(stack, step["percent"]))
+
+
 def run_step(
     stack: np.ndarray,
     step: Dict[str, Any],
@@ -102,11 +113,7 @@ def run_step(
 
     threshold = step.get("threshold")
     if threshold is None:
-        if name == "triangle":
-            threshold = triangle_threshold(stack, region)
-        else:
-            threshold = percent_of_max_threshold(stack, step["percent"])
-    threshold = float(threshold)
+        threshold = step_threshold(stack, step, region)
     return apply_threshold(stack, threshold), dict(step, threshold=threshold)
 
 

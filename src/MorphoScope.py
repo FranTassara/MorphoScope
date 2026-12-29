@@ -44,8 +44,10 @@ import matplotlib.pyplot as plt
 from config import Config, setup_logging
 from image_io import load_image
 from image_processor import ImageProcessor, validate_parameters
+from measurement import apply_recorded_steps
 from preprocessing import apply_mask, crop_z, polygon_mask, run_step
-from records import build_record, save_record
+from records import (build_record, file_sha256, find_image, load_record, save_record,
+    to_loaded)
 from results_table import append_row, ensure_table
 
 from typing import Optional, Tuple, List
@@ -82,10 +84,16 @@ class Ui_MainWindow(object):
 
         self.horizontalLayout_7.addWidget(self.pushButton_loadImage)
 
-        self.pushButton_clean = QPushButton(self.centralwidget)
-        self.pushButton_clean.setObjectName(u"pushButton_clean")
+        self.pushButton_loadRecord = QPushButton(self.centralwidget)
+        self.pushButton_loadRecord.setObjectName(u"pushButton_loadRecord")
         font1 = QFont()
         font1.setPointSize(10)
+        self.pushButton_loadRecord.setFont(font1)
+
+        self.horizontalLayout_7.addWidget(self.pushButton_loadRecord)
+
+        self.pushButton_clean = QPushButton(self.centralwidget)
+        self.pushButton_clean.setObjectName(u"pushButton_clean")
         self.pushButton_clean.setFont(font1)
 
         self.horizontalLayout_7.addWidget(self.pushButton_clean)
@@ -472,6 +480,8 @@ class Ui_MainWindow(object):
     def retranslateUi(self, MainWindow):
         MainWindow.setWindowTitle(QCoreApplication.translate("MainWindow", u"MorphoScope", None))
         self.pushButton_loadImage.setText(QCoreApplication.translate("MainWindow", u"Load images", None))
+        self.pushButton_loadRecord.setText(QCoreApplication.translate("MainWindow", u"Load record", None))
+        self.pushButton_loadRecord.setToolTip(QCoreApplication.translate("MainWindow", u"Restore the image, filters, ROI and slices of a previous quantification", None))
         self.pushButton_clean.setText(QCoreApplication.translate("MainWindow", u"Clean", None))
         self.groupBox_properties.setTitle(QCoreApplication.translate("MainWindow", u"Image Properties", None))
         self.label_5.setText(QCoreApplication.translate("MainWindow", u"Image Size (X,Y,Z):", None))
@@ -593,6 +603,7 @@ class MyMainWindow(QMainWindow):
         
         # Image loading and management
         self.ui.pushButton_loadImage.clicked.connect(self.load_images)
+        self.ui.pushButton_loadRecord.clicked.connect(self.open_record)
         self.ui.pushButton_clean.clicked.connect(self.clean_list)
         self.ui.listWidget_images.itemSelectionChanged.connect(self.on_image_selected)
         
@@ -699,39 +710,7 @@ class MyMainWindow(QMainWindow):
             )
             return
         
-        # Get output filename from user
-        output_file_name, ok = QInputDialog.getText(
-            None, 
-            "Output File Name", 
-            "Enter the name of the output CSV file:"
-        )
-        
-        if not ok or not output_file_name.strip():
-            QMessageBox.warning(
-                None, 
-                "No Output File", 
-                "You must provide a name for the output file."
-            )
-            return
-        
-        # Ensure .csv extension
-        if not output_file_name.endswith(".csv"):
-            output_file_name += ".csv"
-        
-        # Determine output folder (same as first image)
-        output_folder = os.path.dirname(file_paths[0]) if file_paths else os.getcwd()
-        self.csv_file_path = os.path.join(output_folder, output_file_name)
-        
-        # Create the CSV if it is new, or check that the existing one can be used
-        try:
-            ensure_table(self.csv_file_path)
-        except Exception as e:
-            logger.error(f"Failed to create CSV file: {e}")
-            QMessageBox.critical(
-                self, 
-                "Error Creating File", 
-                f"An error occurred while creating the file:\n{e}"
-            )
+        if not self._choose_output_file(os.path.dirname(file_paths[0])):
             return
         
         # Filter out duplicate files
@@ -758,6 +737,180 @@ class MyMainWindow(QMainWindow):
             "Images Loaded", 
             f"Loaded {len(new_files)} images. Ready to process."
         )
+    
+    
+    def _choose_output_file(self, output_folder: str) -> bool:
+        """
+        Ask for the name of the results CSV and create it if it is new.
+        
+        Parameters
+        ----------
+        output_folder : str
+            Folder of the CSV file
+        
+        Returns
+        -------
+        bool
+            False if the user canceled or the file cannot be used
+        """
+        output_file_name, ok = QInputDialog.getText(
+            None, 
+            "Output File Name", 
+            "Enter the name of the output CSV file:"
+        )
+        
+        if not ok or not output_file_name.strip():
+            QMessageBox.warning(
+                None, 
+                "No Output File", 
+                "You must provide a name for the output file."
+            )
+            return False
+        
+        # Ensure .csv extension
+        if not output_file_name.endswith(".csv"):
+            output_file_name += ".csv"
+        
+        # Create the CSV if it is new, or check that the existing one can be used
+        path = os.path.join(output_folder, output_file_name)
+        try:
+            ensure_table(path)
+        except Exception as e:
+            logger.error(f"Failed to create CSV file: {e}")
+            QMessageBox.critical(
+                self, 
+                "Error Creating File", 
+                f"An error occurred while creating the file:\n{e}"
+            )
+            return False
+        
+        self.csv_file_path = path
+        return True
+    
+    
+    def open_record(self):
+        """
+        Choose a record and restore its quantification in the window.
+        
+        The image is looked for next to the record. If it is not there (or it was
+        renamed) the user locates it, and its SHA-256 tells whether it is the
+        right one.
+        """
+        record_path, _ = QFileDialog.getOpenFileName(
+            self, "Select Record", "", "MorphoScope records (*.json)")
+        if not record_path:
+            return
+        
+        try:
+            record = load_record(record_path)
+            image_path = find_image(record, record_path)
+            if image_path is None:
+                image_path, _ = QFileDialog.getOpenFileName(
+                    self, 
+                    f"Locate {record['input']['filename']}", 
+                    os.path.dirname(record_path), 
+                    "Image Files (*.tif *.czi *.lsm)"
+                )
+                if not image_path:
+                    return
+            image_path = image_path.replace("\\", "/")  # As the file dialog writes it
+            
+            if file_sha256(image_path) != record["input"]["sha256"]:
+                raise ValueError(
+                    f"{os.path.basename(image_path)} is not the image of this record, "
+                    f"or it was modified after the quantification.")
+            
+            if not self.csv_file_path and not self._choose_output_file(os.path.dirname(image_path)):
+                return
+            
+            changes = self.restore_record(record, image_path)
+        except Exception as e:
+            logger.error(f"Could not restore the record: {e}", exc_info=True)
+            QMessageBox.critical(
+                self, "Record Not Loaded", f"The record could not be restored:\n{e}")
+            return
+        
+        if changes:
+            QMessageBox.warning(
+                self, 
+                "Thresholds Have Changed", 
+                "The recorded thresholds were applied, so the measurement is the same. "
+                "Calculated with this version they would be different:\n" + "\n".join(changes)
+            )
+        QMessageBox.information(
+            self, 
+            "Record Loaded", 
+            f"Quantification of {record['created'][:16].replace('T', ' ')} restored, made with "
+            f"MorphoScope {record['software']['morphoscope']}.\n\n"
+            f"Click 'Process image and save' to repeat it. The result is added as a new row."
+        )
+    
+    
+    def restore_record(self, record: dict, image_path: str) -> list:
+        """
+        Put the window in the state of a recorded quantification.
+        
+        Parameters
+        ----------
+        record : dict
+            Read with records.load_record
+        image_path : str
+            Image of the record
+        
+        Returns
+        -------
+        list
+            Thresholds that would be different if calculated now
+            (see measurement.apply_recorded_steps)
+        """
+        images = self.ui.listWidget_images
+        rows = [i for i in range(images.count()) if images.item(i).text() == image_path]
+        if not rows:
+            images.addItem(image_path)
+            rows = [images.count() - 1]
+        if images.item(rows[0]).isSelected():
+            self.on_image_selected()  # Already selected: load it again, unfiltered
+        else:
+            images.setCurrentRow(rows[0])
+        if self.current_image is None:
+            raise ValueError("The image could not be loaded.")
+        
+        # Channels and filters
+        channels = {record["channel"]: record["steps"]}
+        fluorescence = record["fluorescence"]
+        if fluorescence is not None:
+            channels[fluorescence["channel"]] = fluorescence["steps"]
+        self.ui.comboBox_plasticityChannel.setCurrentIndex(record["channel"] - 1)
+        self.ui.comboBox_fluoChannel.setCurrentIndex(
+            0 if fluorescence is None else fluorescence["channel"])
+        
+        changes = []
+        self.original_image_data = {}
+        for channel, steps in channels.items():
+            filtered, changed = apply_recorded_steps(self.current_image, channel, steps)
+            changes += changed
+            if steps:
+                self.original_image_data[channel - 1] = self.current_image_data[channel - 1]
+                self.current_image_data[channel - 1] = filtered
+                self.filter_steps[channel - 1] = [dict(step) for step in steps]
+        
+        # Voxel size, slices and observation
+        fields = (self.ui.lineEdit_pixel_size_X, self.ui.lineEdit_pixel_size_Y,
+                  self.ui.lineEdit_pixel_size_Z)
+        for axis, field in zip("xyz", fields):
+            size = record["voxel_size_um"][axis]["value"]
+            text = f"{size:.6g}"
+            field.setText(text if float(text) == size else repr(size))
+        self.ui.spinBox_zmin.setValue(record["z_range"]["first"])
+        self.ui.spinBox_zmax.setValue(record["z_range"]["last"])
+        self.ui.textEdit_observation.setPlainText(record["observation"])
+        
+        # Polygon
+        self.temp_points = to_loaded(record["polygon"]["vertices_xy"], self.current_image.padding)
+        self.apply_roi_mask()
+        
+        logger.info(f"✓ Record {record['record_id']} restored")
+        return changes
     
     
     def _load_image_file(self, file_path: str):
