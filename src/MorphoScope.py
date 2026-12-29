@@ -39,14 +39,14 @@ import os
 import numpy as np
 from shapely.geometry import Polygon
 
-import csv
 import matplotlib.pyplot as plt
 
 from config import Config, setup_logging
 from image_io import load_image
 from image_processor import ImageProcessor, validate_parameters
-from preprocessing import (apply_gaussian, apply_mask, apply_median, apply_threshold,
-    crop_z, percent_of_max_threshold, polygon_mask, triangle_threshold)
+from preprocessing import apply_mask, crop_z, polygon_mask, run_step
+from records import build_record, save_record
+from results_table import append_row, ensure_table
 
 from typing import Optional, Tuple, List
 
@@ -642,7 +642,8 @@ class MyMainWindow(QMainWindow):
         self.current_metadata_channel = None
         self.current_metadata_dimension = None
         self.current_metadata_voxel_size = None
-        self.current_image_region = None  # Image without padding
+        self.current_image = None  # As loaded (image_io.LoadedImage)
+        self.filter_steps = {}  # Filters applied to each channel, in order
         
         # Processed channels
         self.complexity_channel = None
@@ -721,32 +722,9 @@ class MyMainWindow(QMainWindow):
         output_folder = os.path.dirname(file_paths[0]) if file_paths else os.getcwd()
         self.csv_file_path = os.path.join(output_folder, output_file_name)
         
-        file_exists = os.path.isfile(self.csv_file_path)
-        
-        # Create CSV and write headers if new file
+        # Create the CSV if it is new, or check that the existing one can be used
         try:
-            with open(self.csv_file_path, mode='a', newline='', encoding='utf-8') as csv_file:
-                writer = csv.writer(csv_file)
-                if not file_exists:
-                    writer.writerow([
-                        "Image filename",
-                        "Spread x [pixel]",
-                        "Spread y [pixel]",
-                        "Spread z [pixel]",
-                        "Spread x*y [pixel2]",
-                        "Spread x*y*z [pixel3]",
-                        "Spread x [um]",
-                        "Spread y [um]",
-                        "Spread z [um]",
-                        "Spread x*y [um2]",
-                        "Spread x*y*z [um3]",                        
-                        "Axonal Volume (integrated intensity)",
-                        "Geometric volume [um3]",
-                        "Fluorescence_px [AU/pixel]",
-                        "Fluorescence_um [AU/um]",
-                        "Observation"
-                    ])
-                    logger.info(f"Created new CSV file: {self.csv_file_path}")
+            ensure_table(self.csv_file_path)
         except Exception as e:
             logger.error(f"Failed to create CSV file: {e}")
             QMessageBox.critical(
@@ -796,11 +774,11 @@ class MyMainWindow(QMainWindow):
         """
         image = load_image(file_path)
         
-        self.current_image_data = image.channels
+        self.current_image = image
+        self.current_image_data = list(image.channels)
         self.current_metadata_channel = image.channel_names
         self.current_metadata_voxel_size = image.voxel_size
         self.current_metadata_dimension = image.dimensions
-        self.current_image_region = image.region
         
         if image.assumed_axes:
             sizes = dict(zip("XYZ", image.voxel_size))
@@ -848,7 +826,8 @@ class MyMainWindow(QMainWindow):
         self.current_metadata_channel = None
         self.current_metadata_dimension = None
         self.current_metadata_voxel_size = None
-        self.current_image_region = None  # Image without padding
+        self.current_image = None  # As loaded (image_io.LoadedImage)
+        self.filter_steps = {}  # Filters applied to each channel, in order
         
         # Re-enable channel selectors
         self.ui.comboBox_plasticityChannel.setEnabled(True)
@@ -885,7 +864,8 @@ class MyMainWindow(QMainWindow):
         self.current_metadata_channel = None
         self.current_metadata_dimension = None
         self.current_metadata_voxel_size = None
-        self.current_image_region = None  # Image without padding
+        self.current_image = None  # As loaded (image_io.LoadedImage)
+        self.filter_steps = {}  # Filters applied to each channel, in order
         self.ui.graphWidget.clear()
     
     
@@ -1115,76 +1095,76 @@ class MyMainWindow(QMainWindow):
             )
             return
         
-        # Backup original image (for undo)
-        if self.original_image_data is None:
-            self.original_image_data = {}
-        if channel_index not in self.original_image_data:
-            self.original_image_data[channel_index] = self.current_image_data[channel_index].copy()
-            logger.debug(f"Backed up original image for channel {channel_index}")
-        
-        image = self.current_image_data[channel_index]
-        
-        # Apply selected filter
+        # Ask for the parameters of the filter
         if selected_filter == "Manual Threshold":
-            threshold, ok = QInputDialog.getDouble(
+            value, ok = QInputDialog.getDouble(
                 self, 
                 "Threshold", 
                 "Percentage of maximum (0-100):", 
                 3.0, 0, 100, 1
             )
-            if ok:
-                max_val = np.max(image)
-                image = apply_threshold(image, percent_of_max_threshold(image, threshold))
-                logger.info(f"Applied threshold: {threshold}% of max ({max_val:.2f})")
-
+            step = {"filter": "percent_of_max", "percent": value}
+        
         elif selected_filter == "Automatic Threshold":
-            try:
-                thresh_val = triangle_threshold(image, self.current_image_region)
-                image = apply_threshold(image, thresh_val)
-                logger.info(f"Applied Automatic Threshold (Triangle): > {thresh_val:.2f}")
-                QMessageBox.information(self, "Filter Applied", f"Automatic Triangle Threshold applied.\nValue: {thresh_val:.2f}")
-            except Exception as e:
-                logger.error(f"Error calculating Triangle threshold: {e}")
-                QMessageBox.warning(self, "Error", "Could not calculate automatic threshold.")
-                return
-
+            step, ok = {"filter": "triangle"}, True
+        
         elif selected_filter == "Gaussian Blur":
-            sigma, ok = QInputDialog.getDouble(
+            value, ok = QInputDialog.getDouble(
                 self, 
                 "Gaussian Blur", 
                 "Sigma:", 
                 1.0, 0.1, 50.0, 1
             )
-            if ok:
-                image = apply_gaussian(image, sigma)
-                logger.info(f"Applied Gaussian blur: sigma={sigma}")
+            step = {"filter": "gaussian", "sigma": value}
         
         elif selected_filter == "Median Filter":
-            size, ok = QInputDialog.getInt(
+            value, ok = QInputDialog.getInt(
                 self, 
                 "Median Filter", 
                 "Kernel size (odd):", 
                 3, 1, 99, 2
             )
-            if ok:
-                image = apply_median(image, size)
-                logger.info(f"Applied median filter: size={size}")
+            step = {"filter": "median", "size": value}
         
         else:
             QMessageBox.warning(self, "Invalid Filter", "Please select a valid filter.")
             return
         
+        if not ok:
+            return
+        
+        # Apply it
+        original = self.current_image_data[channel_index]
+        try:
+            image, step = run_step(original, step, self.current_image.region)
+        except Exception as e:
+            logger.error(f"Error applying {selected_filter}: {e}")
+            QMessageBox.warning(self, "Error", f"Could not apply the filter:\n{e}")
+            return
+        
+        # Keep the unfiltered image (for undo) and the list of filters (for the record)
+        if self.original_image_data is None:
+            self.original_image_data = {}
+        self.original_image_data.setdefault(channel_index, original)
+        self.filter_steps.setdefault(channel_index, []).append(step)
+        
+        logger.info(f"✓ Filter applied to channel {channel_index}: {step}")
+        if step["filter"] == "triangle":
+            QMessageBox.information(
+                self, 
+                "Filter Applied", 
+                f"Automatic Triangle Threshold applied.\nValue: {step['threshold']:.2f}"
+            )
+        
         # Save filtered image and update display
         self.current_image_data[channel_index] = image
         self.update_display()
         self.refresh_roi_mask()
-        
-        logger.info(f"✓ Filter applied successfully to channel {channel_index}")
     
     
     def undo_filter(self, channel: str):
         """
-        Undo the last filter applied to the specified channel.
+        Undo all the filters applied to the specified channel.
         
         Parameters
         ----------
@@ -1195,7 +1175,7 @@ class MyMainWindow(QMainWindow):
         -----
         - Restores the original image from backup
         - Removes backup after restoring
-        - Only one undo level is supported
+        - Every filter of the channel is undone at once
         """
         logger.info(f"Undoing filter for channel: {channel}")
         
@@ -1220,6 +1200,7 @@ class MyMainWindow(QMainWindow):
         # Restore original image
         self.current_image_data[channel_index] = self.original_image_data[channel_index].copy()
         del self.original_image_data[channel_index]
+        self.filter_steps.pop(channel_index, None)
         
         # Clean up backup dict if empty
         if not self.original_image_data:
@@ -1488,7 +1469,7 @@ class MyMainWindow(QMainWindow):
         
         # The polygon may extend over the padding, which is not part of the image
         self.roi_mask = np.zeros_like(mask)
-        self.roi_mask[self.current_image_region] = mask[self.current_image_region]
+        self.roi_mask[self.current_image.region] = mask[self.current_image.region]
         
         masked_plasticity_image = apply_mask(plasticity_image, mask)
         self.complexity_channel = masked_plasticity_image
@@ -1687,6 +1668,7 @@ class MyMainWindow(QMainWindow):
                 
                 results['fluorescence_px'] = fluor_px
                 results['fluorescence_um'] = fluor_um
+                results['fluorescence_threshold'] = processor.fluorescence_threshold
             else:
                 logger.info("No fluorescence for second channel")
                 results['fluorescence_px'] = 0
@@ -1977,22 +1959,71 @@ class MyMainWindow(QMainWindow):
             logger.warning(f"Failed to plot distributions: {e}")
     
     
-    def _save_results_to_csv(self, results: dict):
+    def _build_record(self, results: dict) -> dict:
         """
-        Save processing results to CSV file.
-        
-        Appends a new row with:
-        - Image filename
-        - Spread metrics (pixels and µm)
-        - Axonal volume (integrated intensity)
-        - Physical volume in µm³
-        - Fluorescence values
-        - User observation/notes
+        Gather everything needed to repeat the measurement (see records.py).
         
         Parameters
         ----------
         results : dict
             Processing results from ImageProcessor
+        """
+        sizes, sources = [], []
+        fields = (self.ui.lineEdit_pixel_size_X, self.ui.lineEdit_pixel_size_Y,
+                  self.ui.lineEdit_pixel_size_Z)
+        for axis, field, loaded in zip("XYZ", fields, self.current_image.voxel_size):
+            sizes.append(float(field.text()))
+            if field.text() != f"{loaded:.6g}":
+                sources.append("edited")
+            else:
+                sources.append("default" if axis in self.current_image.assumed_axes else "file")
+        
+        channel = self.ui.comboBox_plasticityChannel.currentIndex()
+        fluorescence = None
+        if self.fluor_channel is not None:
+            fluo_channel = self.ui.comboBox_fluoChannel.currentIndex() - 1
+            fluorescence = {
+                "channel": fluo_channel + 1,
+                "steps": self.filter_steps.get(fluo_channel, []),
+                "roi_threshold": {"filter": "triangle",
+                                  "threshold": results.get('fluorescence_threshold')},
+                "fluorescence_px": float(results['fluorescence_px']),
+                "fluorescence_um": float(results['fluorescence_um']),
+            }
+        
+        return build_record(
+            image_path=self.current_image_filepath,
+            image=self.current_image,
+            voxel_size=tuple(sizes),
+            voxel_source=tuple(sources),
+            channel=channel + 1,
+            steps=self.filter_steps.get(channel, []),
+            vertices=self.polygon_points,
+            area=self.AArea,
+            z_range=(self.ui.spinBox_zmin.value(), self.ui.spinBox_zmax.value()),
+            results=results['unrounded'],
+            fluorescence=fluorescence,
+            results_file=os.path.basename(self.csv_file_path),
+            observation=self.ui.textEdit_observation.toPlainText(),
+        )
+    
+    
+    def _save_results_to_csv(self, results: dict):
+        """
+        Save the results in the CSV file and the parameters in a record.
+        
+        The record is a JSON file in a folder next to the CSV. Either both are
+        written or none: a row without its record could not be repeated.
+        
+        Parameters
+        ----------
+        results : dict
+            Processing results from ImageProcessor
+        
+        Raises
+        ------
+        ValueError, OSError
+            If the results could not be saved; process() tells the user
         
         Notes
         -----
@@ -2000,50 +2031,28 @@ class MyMainWindow(QMainWindow):
         - Observation text is taken from UI text edit widget
         - Results are appended to existing CSV (does not overwrite)
         """
+        if not self.csv_file_path:
+            raise ValueError("Output CSV file is not defined.")
+        
+        record = self._build_record(results)
+        record_path = save_record(record, self.csv_file_path)
         try:
-            if not hasattr(self, 'csv_file_path') or not self.csv_file_path:
-                logger.error("No CSV file path defined")
-                QMessageBox.warning(
-                    self, 
-                    "No Output File",
-                    "Output CSV file is not defined."
-                )
-                return
-            
-            observation = self.ui.textEdit_observation.toPlainText()
-            image_name = os.path.basename(self.current_image_filepath)
-            
-            # Write to CSV
-            with open(self.csv_file_path, mode='a', newline='', encoding='utf-8') as csv_file:
-                writer = csv.writer(csv_file)
-                writer.writerow([
-                    image_name,
-                    results['spread_x_pixel'],
-                    results['spread_y_pixel'],
-                    results['spread_z_pixel'],
-                    results['spread_xy_pixel'],
-                    results['spread_xyz_pixel'],
-                    results['spread_x_um'],
-                    results['spread_y_um'],
-                    results['spread_z_um'],
-                    results['spread_xy_um'],
-                    results['spread_xyz_um'],
-                    results['axonal_volume (integrated intensity)'],
-                    results['geometric_volume_um3'],
-                    results['fluorescence_px'],
-                    results['fluorescence_um'],
-                    f'"{observation}"'
-                ])
-            
-            logger.info(f"✓ Results saved to: {self.csv_file_path}")
-            
+            append_row(self.csv_file_path, {
+                **results,
+                "image_filename": os.path.basename(self.current_image_filepath),
+                "observation": f'"{self.ui.textEdit_observation.toPlainText()}"',
+                "record_id": record["record_id"],
+            })
         except Exception as e:
-            logger.error(f"Error saving results: {e}", exc_info=True)
-            QMessageBox.critical(
-                self, 
-                "Save Error",
-                f"Failed to save results to CSV:\n{str(e)}"
-            )
+            os.remove(record_path)
+            if isinstance(e, PermissionError):
+                raise PermissionError(
+                    f"The results were not saved because {self.csv_file_path} cannot be "
+                    f"written. If it is open in Excel, close it and process again.") from e
+            raise
+        
+        logger.info(f"✓ Results saved to: {self.csv_file_path}")
+        logger.info(f"✓ Parameters saved to: {record_path}")
     
     
     def _update_ui_after_processing(self, success: bool = True):

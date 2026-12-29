@@ -70,6 +70,7 @@ class ImageProcessor:
         self.voxel_size_x = voxel_size_x
         self.voxel_size_y = voxel_size_y
         self.voxel_size_z = voxel_size_z
+        self.fluorescence_threshold = None  # Set by calculate_fluorescence
         
         logger.info(f"ImageProcessor initialized - Voxel sizes: "
                    f"X={voxel_size_x:.4f}µm, Y={voxel_size_y:.4f}µm, Z={voxel_size_z:.4f}µm")
@@ -129,6 +130,8 @@ class ImageProcessor:
             # Fallback for edge cases (e.g., extremely low contrast)
             logger.warning(f"Threshold calculation failed: {e}. Defaulting to > 0.")
             thresh_val = 0
+
+        self.fluorescence_threshold = float(thresh_val)
 
         # Create a boolean mask: True for signal, False for background noise
         mask = projection_z > thresh_val
@@ -611,7 +614,21 @@ class ImageProcessor:
             # Keep distributions for downstream analysis
             'MMsum': MMsum,
             'MMyy': MMyy,
-            'MMzz': MMzz
+            'MMzz': MMzz,
+            # Full precision, for the quantification records
+            'unrounded': {
+                'spread_x_pixel': float(spread_x_px),
+                'spread_y_pixel': float(spread_y_px),
+                'spread_z_pixel': float(spread_z_px),
+                'spread_xy_pixel': float(spread_xy_px),
+                'spread_xyz_pixel': float(spread_xyz_px),
+                'spread_x_um': float(spread_x_um),
+                'spread_y_um': float(spread_y_um),
+                'spread_z_um': float(spread_z_um),
+                'spread_xy_um': float(spread_xy_um),
+                'spread_xyz_um': float(spread_xyz_um),
+                'integrated_intensity': float(axonal_volume)
+            }
         }
         
         return results
@@ -727,6 +744,12 @@ class ImageProcessor:
         # Add geometric_volume_um3 and metadata to results
         spread_results['geometric_volume_um3'] = round(geometric_volume_um3,2)
         spread_results['rotation_angle'] = round(angle, 2)
+        spread_results['unrounded'].update(
+            geometric_volume_um3=float(geometric_volume_um3),
+            rotation_angle=float(angle),
+            voxels_above_threshold=int(n_voxels_occupied),
+            pixels_above_threshold=int(np.count_nonzero(np.any(image_yxz, axis=2)))
+        )
         spread_results['additional_rotation'] = 90  # Standardization rotation
         
         logger.info("Processing completed successfully")
@@ -762,7 +785,8 @@ class ImageProcessor:
             'rotation_angle': 0.0,
             'MMsum': np.array([]),
             'MMyy': np.array([]),
-            'MMzz': np.array([])
+            'MMzz': np.array([]),
+            'unrounded': {}
         }
 
 

@@ -33,6 +33,9 @@ config.Config.LOG_DIR = Path(tempfile.mkdtemp())
 config.Config.LOG_FILE = str(config.Config.LOG_DIR / "morphoscope.log")
 
 import MorphoScope
+from image_io import load_image
+from measurement import repeat_measurement
+from records import load_record
 
 SQUARE = [(5.5, 5.5), (24.5, 5.5), (24.5, 24.5), (5.5, 24.5)]
 SMALL = [(10.5, 10.5), (20.5, 10.5), (20.5, 20.5), (10.5, 20.5)]
@@ -85,7 +88,10 @@ class WindowTests(unittest.TestCase):
         if not path.exists():
             return []
         with open(path, newline="", encoding="utf-8") as csv_file:
-            return list(csv.reader(csv_file))
+            return list(csv.reader(csv_file))[1:]  # without the header
+
+    def records(self):
+        return sorted(self.folder.glob("results_records/*.json"))
 
     def masked_area(self):
         return np.count_nonzero(self.window.complexity_channel[0])
@@ -162,6 +168,79 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.masked_area(), 10 * 19)
         self.window.undo_filter("chP")
         self.assertEqual(self.masked_area(), 19 * 19)
+
+    # -- Quantification records ---------------------------------------------
+
+    def add_textured_image(self):
+        rng = np.random.default_rng(1)
+        data = rng.poisson(6, size=(8, 50, 40)).astype(np.uint8)
+        for z in range(8):
+            data[z, 10 + z:16 + z, 8:34] += 120
+        self.add_image("textured.tif", data)
+        self.select(self.window.ui.listWidget_images.count() - 1)
+
+    def test_the_record_repeats_the_measurement_exactly(self):
+        self.add_textured_image()
+        self.filter("Gaussian Blur", 0.8)
+        self.filter("Automatic Threshold", None)
+        self.draw([(6.3, 7.1), (35.8, 9.4), (33.2, 41.7), (4.9, 30.2)])
+        self.window.ui.spinBox_zmin.setValue(1)
+        self.window.ui.spinBox_zmax.setValue(6)
+        self.window.process()
+
+        record = load_record(str(self.records()[0]))
+        repeated = repeat_measurement(load_image(str(self.folder / "textured.tif")), record)
+        self.assertEqual(repeated, record["results"])
+        self.assertEqual(self.rows()[0][-1], record["record_id"])
+        self.assertAlmostEqual(float(self.rows()[0][9]), record["results"]["spread_xy_um"], places=2)
+
+    def test_the_record_describes_what_was_applied(self):
+        self.add_textured_image()
+        self.filter("Gaussian Blur", 5.0)
+        self.window.undo_filter("chP")
+        self.filter("Manual Threshold", 3.0)
+        self.draw(SQUARE)
+        self.window.ui.lineEdit_pixel_size_X.setText("0.25")
+        self.window.ui.textEdit_observation.setPlainText("señal débil")
+        self.window.process()
+
+        record = load_record(str(self.records()[0]))
+        maximum = self.window.current_image.channels[0].max()
+        self.assertEqual([step["filter"] for step in record["steps"]], ["percent_of_max"])
+        self.assertAlmostEqual(record["threshold"]["threshold"], 0.03 * maximum)
+        self.assertEqual(record["polygon"]["vertices_xy"], [list(v) for v in SQUARE])
+        self.assertEqual((record["z_range"]["first"], record["z_range"]["last"]), (0, 7))
+        self.assertEqual(record["voxel_size_um"]["x"], {"value": 0.25, "source": "edited"})
+        self.assertEqual(record["voxel_size_um"]["y"]["source"], "default")
+        self.assertEqual(record["software"]["morphoscope"], config.Config.VERSION)
+        self.assertEqual(record["input"]["filename"], "textured.tif")
+        self.assertEqual(record["observation"], "señal débil")
+
+    def test_canceled_filters_are_not_recorded(self):
+        self.window.ui.comboBox_filter_type_chP.setCurrentText("Gaussian Blur")
+        with mock.patch.object(MorphoScope.QInputDialog, "getDouble", return_value=(1.0, False)):
+            self.window.apply_selected_filter("chP")
+        self.assertEqual(self.window.filter_steps, {})
+
+    def test_filters_do_not_pass_to_the_next_image(self):
+        self.filter("Gaussian Blur", 1.0)
+        self.select(1)
+        self.assertEqual(self.window.filter_steps, {})
+
+    def test_the_fluorescence_channel_is_recorded(self):
+        self.window.ui.comboBox_fluoChannel.setCurrentIndex(1)
+        self.draw(SQUARE)
+        self.window.process()
+        fluorescence = load_record(str(self.records()[0]))["fluorescence"]
+        self.assertEqual(fluorescence["channel"], 1)
+        self.assertEqual(fluorescence["fluorescence_px"], 100)
+
+    def test_a_blocked_csv_leaves_no_record_and_reports_an_error(self):
+        self.draw(SQUARE)
+        with mock.patch.object(MorphoScope, "append_row", side_effect=PermissionError("open")):
+            self.window.process()
+        self.assertEqual(self.records(), [])
+        self.assertEqual(self.messages[-1], ("critical", "Processing Error"))
 
     # -- Voxel size ---------------------------------------------------------
 

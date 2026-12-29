@@ -7,7 +7,7 @@ modified. Coordinates are (x, y) in pixels of the loaded stack.
 Author: Francisco Tassara
 """
 
-from typing import Optional, Sequence, Tuple
+from typing import Any, Dict, Optional, Sequence, Tuple
 
 import numpy as np
 from matplotlib.path import Path as MPLPath
@@ -61,6 +61,53 @@ def apply_gaussian(stack: np.ndarray, sigma: float) -> np.ndarray:
 def apply_median(stack: np.ndarray, size: int) -> np.ndarray:
     """Median filter applied to each Z slice separately."""
     return np.stack([median_filter(plane, size=size) for plane in stack], axis=0)
+
+
+def run_step(
+    stack: np.ndarray,
+    step: Dict[str, Any],
+    region: Optional[Tuple[slice, slice]] = None
+) -> Tuple[np.ndarray, Dict[str, Any]]:
+    """
+    Apply one filter described by a dictionary.
+
+    The window and the scripts both go through here, so a filter does the same
+    thing in the interface and when a record is repeated.
+
+    Parameters
+    ----------
+    step : dict
+        One of:
+        {"filter": "percent_of_max", "percent": 3.0}
+        {"filter": "triangle"}
+        {"filter": "gaussian", "sigma": 1.0}
+        {"filter": "median", "size": 3}
+        A threshold that already has its absolute value under "threshold" uses
+        that value instead of calculating it.
+    region : Tuple[slice, slice], optional
+        Part of the stack that is not padding (LoadedImage.region)
+
+    Returns
+    -------
+    Tuple[np.ndarray, dict]
+        The filtered stack, and the step with its absolute threshold if it has one
+    """
+    name = step["filter"]
+    if name == "gaussian":
+        return apply_gaussian(stack, step["sigma"]), dict(step)
+    if name == "median":
+        return apply_median(stack, step["size"]), dict(step)
+    if name not in ("percent_of_max", "triangle"):
+        raise ValueError(f"Unknown filter: {name}")
+
+    threshold = step.get("threshold")
+    if threshold is None:
+        if name == "triangle":
+            threshold = triangle_threshold(stack, region)
+        else:
+            threshold = percent_of_max_threshold(stack, step["percent"])
+    threshold = float(threshold)
+    return apply_threshold(stack, threshold), dict(step, threshold=threshold)
 
 
 def polygon_mask(

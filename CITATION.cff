@@ -6,7 +6,7 @@ authors:
   - family-names: Tassara
     given-names: Francisco Joaquín
     orcid: https://orcid.org/0009-0003-3549-5672
-version: 1.0.0
+version: 2.1.0
 date-released: 2025-12-11
 doi: 10.5281/zenodo.17901990
 url: https://github.com/FranTassara/MorphoScope

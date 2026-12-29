@@ -68,8 +68,6 @@ class Config:
         Color name for successfully processed images
     COLOR_ERROR : str
         Hex color for processing errors
-    CSV_HEADERS : list
-        Column headers for CSV output file
     
     Notes
     -----
@@ -83,14 +81,14 @@ class Config:
     >>> print(Config.APP_NAME)
     MorphoScope - Structural Plasticity Analyzer
     >>> print(Config.VERSION)
-    2.0.0
+    2.1.0
     """
     
     # =========================================================================
     # APPLICATION INFORMATION
     # =========================================================================
     APP_NAME = "MorphoScope - Structural Plasticity Analyzer"
-    VERSION = "2.0.0"
+    VERSION = "2.1.0"
     AUTHOR = "Francisco Tassara"
     INSTITUTION = "Your Institution"  # TODO: Update with your institution
     
@@ -133,27 +131,6 @@ class Config:
     COLOR_PROCESSED = "lightgreen"  # Successfully processed image
     COLOR_ERROR = "#FB889A"  # Error during processing (light red)
     COLOR_PENDING = "white"  # Not yet processed
-    
-    # =========================================================================
-    # CSV EXPORT CONFIGURATION
-    # =========================================================================
-    CSV_HEADERS = [
-        'Image filename',
-        'Spread x [pixel]',
-        'Spread y [pixel]',
-        'Spread z [pixel]',
-        'Spread x*y [pixel²]',
-        'Spread x*y*z [pixel³]',
-        'Spread x [µm]',
-        'Spread y [µm]',
-        'Spread z [µm]',
-        'Spread x*y [µm²]',
-        'Spread x*y*z [µm³]',
-        'Axonal Volume',
-        'Fluorescence_px',
-        'Fluorescence_um',
-        'Observation'
-    ]
     
     # =========================================================================
     # SUPPORTED FILE FORMATS
