@@ -289,6 +289,21 @@ Results are exported to CSV with the following columns:
 
 - **Fluorescence Density**: Concentration of fluorescent signal. Useful for ensuring comparable staining (PDF) between experimental and control samples.
 
+## Blind quantification
+
+`scripts/blind_images.py` copies the stacks with random names, so that whoever draws the polygons does not know the condition of each image:
+
+```bash
+python scripts/blind_images.py stacks -o blind --key private/key.csv
+```
+
+The condition is read from the file names (ZT2, ZT14...). If the names do not have it, use `--sheet conditions.csv`, a CSV with the columns `filename`, `condition` and, optionally, `brain`. The originals are not modified.
+
+- The key has the original name, condition, brain and SHA-256 of each copy. MorphoScope does not read it. Keep it where the operators do not look, and make a backup: without it, the results cannot be assigned to a condition.
+- Both hemispheres get the same `brain` when the names differ only in `hizq` or `hder`. Otherwise, each image counts as one brain, unless the sheet says something else. The script prints how many brains it found.
+- With several operators, give each one the same copies in a separate folder, and let each one save their own CSV file.
+- The copies are identical to the originals, so they keep the metadata of the microscope, which may include the original name. MorphoScope does not show it, but ZEN and Fiji do: do not open the copies with other programs until the quantification is finished.
+
 ## Threshold sweep
 
 The complexity depends on the threshold. `scripts/threshold_sweep.py` measures how much: it takes the quantification records and repeats each one with the same image, filters, polygon and slices, changing only the threshold.
