@@ -37,21 +37,16 @@ from PySide6.QtWidgets import QMessageBox, QFileDialog, QInputDialog
 import sys
 import os
 import numpy as np
-from matplotlib.path import Path as MPLPath
 from shapely.geometry import Polygon
 
 import csv
 import matplotlib.pyplot as plt
 
-import tifffile
-from pylibCZIrw import czi
-
-from scipy.ndimage import median_filter
-from skimage.filters import gaussian
-from skimage.filters import threshold_triangle
-
 from config import Config, setup_logging
+from image_io import load_image
 from image_processor import ImageProcessor, validate_parameters
+from preprocessing import (apply_gaussian, apply_mask, apply_median, apply_threshold,
+    crop_z, percent_of_max_threshold, polygon_mask, triangle_threshold)
 
 from typing import Optional, Tuple, List
 
@@ -784,288 +779,38 @@ class MyMainWindow(QMainWindow):
         )
     
     
-    def _load_czi(self, file_path: str):
+    def _load_image_file(self, file_path: str):
         """
-        Load a Zeiss CZI microscopy file.
+        Load a stack into the window and tell the user how it went.
+        
+        The reading itself is done by image_io.load_image; see that module for
+        the supported formats and the axis order.
         
         Parameters
         ----------
         file_path : str
-            Path to .czi file
-        
-        Notes
-        -----
-        - Extracts metadata (voxel size, dimensions, channels)
-        - Applies zero-padding for non-square images
-        - Transposes data to (Z, X, Y) format
-        
-        Raises
-        ------
-        ValueError
-            If required metadata keys are missing
-        RuntimeError
-            If file cannot be loaded
+            Path to a .czi, .tif or .lsm file
         """
-        try:
-            logger.info(f"Loading CZI file: {file_path}")
-            
-            with czi.open_czi(file_path) as czifile:
-                # Extract metadata
-                metadata = czifile.metadata
-                
-                width_px = int(metadata['ImageDocument']['Metadata']['Information']['Image']['SizeX'])
-                height_px = int(metadata['ImageDocument']['Metadata']['Information']['Image']['SizeY'])
-                zlim = int(metadata['ImageDocument']['Metadata']['Information']['Image']['SizeZ'])
-                
-                voxel_size = metadata['ImageDocument']['Metadata']['Scaling']['Items']['Distance']
-                voxel_size_x_um = float(next(
-                    item for item in voxel_size if item['@Id'] == 'X'
-                )['Value']) * 1e6
-                voxel_size_y_um = float(next(
-                    item for item in voxel_size if item['@Id'] == 'Y'
-                )['Value']) * 1e6
-                voxel_size_z_um = float(next(
-                    item for item in voxel_size if item['@Id'] == 'Z'
-                )['Value']) * 1e6
-                
-                num_channels = int(
-                    metadata['ImageDocument']['Metadata']['Information']['Image'].get('SizeC', 1)
-                )
-                channels = [f"Channel {i+1}" for i in range(num_channels)] if num_channels > 1 else ["Channel 1"]
-                
-                logger.debug(f"CZI metadata: {width_px}x{height_px}x{zlim}, "
-                           f"{num_channels} channels, voxel: {voxel_size_x_um:.3f}x"
-                           f"{voxel_size_y_um:.3f}x{voxel_size_z_um:.3f} µm")
-                
-                # Read data for each channel
-                data = []
-                for i in range(num_channels):
-                    channel_data = [
-                        czifile.read(plane={"C": i, "Z": z})[:, :, 0]
-                        for z in range(zlim)
-                    ]
-                    
-                    # Apply zero-padding for non-square images
-                    if width_px != height_px:
-                        max_dim = max(width_px, height_px)
-                        channel_data = np.array(channel_data)
-                        padded_image = np.zeros(
-                            (zlim, max_dim, max_dim), 
-                            dtype=channel_data.dtype
-                        )
-                        y_start = (max_dim - height_px) // 2
-                        x_start = (max_dim - width_px) // 2
-                        padded_image[:, y_start:y_start+height_px, x_start:x_start+width_px] = channel_data
-                        channel_data = padded_image
-                        
-                        logger.debug(f"Applied zero-padding: {width_px}x{height_px} -> {max_dim}x{max_dim}")
-                    
-                    # Stack and transpose to (Z, X, Y)
-                    data.append(np.stack(channel_data, axis=0).transpose(0, 2, 1))
-                
-                # Update dimensions if padded
-                if width_px != height_px:
-                    width_px = max_dim
-                    height_px = max_dim
-                
-                # Store loaded data
-                self.current_image_data = data
-                self.current_metadata_channel = channels
-                self.current_metadata_voxel_size = (voxel_size_x_um, voxel_size_y_um, voxel_size_z_um)
-                self.current_metadata_dimension = (width_px, height_px, zlim)
-                
-                logger.info(f"✓ CZI file loaded successfully")
-                
-        except KeyError as ke:
-            logger.error(f"Metadata key not found: {ke}")
-            raise ValueError(f"Metadata key not found: {ke}")
-        except Exception as e:
-            logger.error(f"Unexpected error loading CZI: {e}", exc_info=True)
-            raise RuntimeError(f"Unexpected error while loading CZI file: {e}")
-    
-    
-    def _load_tif(self, file_path: str):
-        """
-        Load a TIFF microscopy file.
+        image = load_image(file_path)
         
-        Parameters
-        ----------
-        file_path : str
-            Path to .tif file
+        self.current_image_data = image.channels
+        self.current_metadata_channel = image.channel_names
+        self.current_metadata_voxel_size = image.voxel_size
+        self.current_metadata_dimension = image.dimensions
         
-        Notes
-        -----
-        - Attempts to read ImageJ metadata for voxel sizes
-        - Falls back to default values if metadata unavailable
-        - Handles 2D, 3D, and 4D TIFF formats
-        - Transposes data to (Z, X, Y) format
-        
-        Warnings
-        --------
-        If metadata is missing, default values are used:
-        - voxel_size_x = 0.1 µm
-        - voxel_size_y = 0.1 µm  
-        - voxel_size_z = 1.0 µm
-        """
-        try:
-            logger.info(f"Loading TIF file: {file_path}")
-            
-            with tifffile.TiffFile(file_path) as tiff:
-                # Try to read ImageJ metadata
-                try:
-                    imagej_metadata = tiff.imagej_metadata
-                    if imagej_metadata is None:
-                        raise ValueError("Metadata is not available")
-                    
-                    num_channels = imagej_metadata.get('channels', 1)
-                    voxel_size_z = float(imagej_metadata.get('spacing', 1.0))
-                    
-                    logger.debug(f"ImageJ metadata: {num_channels} channels, z-spacing: {voxel_size_z} µm")
-                    
-                except (AttributeError, ValueError):
-                    # Use default values if metadata unavailable
-                    logger.warning("No ImageJ metadata found. Using default values.")
-                    QMessageBox.warning(
-                        None, 
-                        "Metadata Warning", 
-                        "No metadata found. Using default values."
-                    )
-                    num_channels = 1
-                    voxel_size_z = 1.0
-                
-                # Assume isotropic XY voxels
-                voxel_size_x = 0.1
-                voxel_size_y = voxel_size_x
-                
-                # Read image data
-                full_image = tiff.asarray()
-                dims = full_image.ndim
-                
-                # Handle different dimensionalities
-                if dims == 2:
-                    # Single slice, single channel
-                    image_data = full_image[np.newaxis, :, :]
-                    
-                elif dims == 3:
-                    # Either (Z, Y, X) or (C, Y, X)
-                    if num_channels > 1 and full_image.shape[0] == num_channels:
-                        # Multi-channel, single Z
-                        image_data = [full_image[c, :, :][np.newaxis, :, :] for c in range(num_channels)]
-                    else:
-                        # Single channel, multiple Z
-                        image_data = full_image
-                        
-                elif dims == 4:
-                    # Multi-channel, multiple Z: (Z, C, Y, X)
-                    image_data = [full_image[:, c, :, :] for c in range(num_channels)]
-                    
-                else:
-                    raise ValueError(f"Unexpected image dimensions: {dims}")
-                
-                # Transpose to (Z, X, Y)
-                if isinstance(image_data, list):
-                    image_data = [img.transpose(0, 2, 1) for img in image_data]
-                else:
-                    image_data = image_data.transpose(0, 2, 1)
-                
-                # Get dimensions
-                if num_channels == 1:
-                    height, width = image_data.shape[1:3]
-                    zlim = image_data.shape[0]
-                    data = [image_data]
-                else:
-                    height, width = image_data[0].shape[1:3]
-                    zlim = image_data[0].shape[0]
-                    data = image_data
-                
-                # Store loaded data
-                self.current_image_data = data
-                self.current_metadata_channel = [f"Channel {i+1}" for i in range(num_channels)]
-                self.current_metadata_voxel_size = (voxel_size_x, voxel_size_y, voxel_size_z)
-                self.current_metadata_dimension = (width, height, zlim)
-                
-                logger.info(f"✓ TIF file loaded successfully: {width}x{height}x{zlim}")
-                QMessageBox.information(
-                    None, 
-                    "TIF Loaded", 
-                    f"Successfully loaded {file_path}."
-                )
-                
-        except Exception as e:
-            logger.error(f"Failed to load TIF: {e}", exc_info=True)
-            QMessageBox.critical(
+        if not image.metadata_found:
+            QMessageBox.warning(
                 None, 
-                "Error Loading TIF", 
-                f"Failed to load TIF file:\n{e}"
+                "Metadata Warning", 
+                "No metadata found. Using default values."
             )
-    
-    
-    def _load_lsm(self, file_path: str):
-        """
-        Load a Zeiss LSM microscopy file.
         
-        Parameters
-        ----------
-        file_path : str
-            Path to .lsm file
-        
-        Notes
-        -----
-        - LSM files are a special type of TIFF with Zeiss metadata
-        - Extracts voxel sizes from LSM metadata
-        - Transposes data to (Z, X, Y) format
-        """
-        try:
-            logger.info(f"Loading LSM file: {file_path}")
-            
-            with tifffile.TiffFile(file_path) as tif:
-                # Extract LSM metadata
-                metadata = tif.lsm_metadata
-                
-                num_channels = metadata['DimensionChannels']
-                zlim = metadata['DimensionZ']
-                width = metadata['DimensionX']
-                height = metadata['DimensionY']
-                
-                # Convert voxel sizes to micrometers
-                voxel_size_x = metadata['VoxelSizeX'] * 1e6
-                voxel_size_y = metadata['VoxelSizeY'] * 1e6
-                voxel_size_z = metadata['VoxelSizeZ'] * 1e6
-                
-                logger.debug(f"LSM metadata: {width}x{height}x{zlim}, {num_channels} channels, "
-                           f"voxel: {voxel_size_x:.3f}x{voxel_size_y:.3f}x{voxel_size_z:.3f} µm")
-                
-                # Read image data
-                if num_channels == 1:
-                    # Single channel
-                    image_data = tif.asarray().transpose((0, 2, 1))  # (Z, X, Y)
-                else:
-                    # Multi-channel: (Z, C, Y, X)
-                    full_image = tif.asarray(series=0)
-                    image_data = [
-                        full_image[:, c, :, :].transpose((0, 2, 1)) 
-                        for c in range(num_channels)
-                    ]
-                
-                # Store loaded data
-                self.current_image_data = image_data if num_channels > 1 else [image_data]
-                self.current_metadata_channel = [f"Channel {i+1}" for i in range(num_channels)]
-                self.current_metadata_voxel_size = (voxel_size_x, voxel_size_y, voxel_size_z)
-                self.current_metadata_dimension = (width, height, zlim)
-                
-                logger.info(f"✓ LSM file loaded successfully")
-                QMessageBox.information(
-                    None, 
-                    "LSM Loaded", 
-                    f"Successfully loaded {file_path}."
-                )
-                
-        except Exception as e:
-            logger.error(f"Failed to load LSM: {e}", exc_info=True)
-            QMessageBox.critical(
+        if not file_path.endswith(".czi"):
+            file_type = "TIF" if file_path.endswith(".tif") else "LSM"
+            QMessageBox.information(
                 None, 
-                "Error Loading LSM", 
-                f"Failed to load LSM file:\n{e}"
+                f"{file_type} Loaded", 
+                f"Successfully loaded {file_path}."
             )
     
     
@@ -1188,12 +933,8 @@ class MyMainWindow(QMainWindow):
         
         # Load image based on file extension
         try:
-            if selected_file.endswith(".czi"):
-                self._load_czi(selected_file)
-            elif selected_file.endswith(".tif"):
-                self._load_tif(selected_file)
-            elif selected_file.endswith(".lsm"):
-                self._load_lsm(selected_file)
+            if selected_file.endswith((".czi", ".tif", ".lsm")):
+                self._load_image_file(selected_file)
             else:
                 QMessageBox.warning(
                     None, 
@@ -1372,8 +1113,7 @@ class MyMainWindow(QMainWindow):
             self.original_image_data[channel_index] = self.current_image_data[channel_index].copy()
             logger.debug(f"Backed up original image for channel {channel_index}")
         
-        # Get image copy
-        image = self.current_image_data[channel_index].copy()
+        image = self.current_image_data[channel_index]
         
         # Apply selected filter
         if selected_filter == "Manual Threshold":
@@ -1385,13 +1125,13 @@ class MyMainWindow(QMainWindow):
             )
             if ok:
                 max_val = np.max(image)
-                image[image <= (threshold / 100.0) * max_val] = 0
+                image = apply_threshold(image, percent_of_max_threshold(image, threshold))
                 logger.info(f"Applied threshold: {threshold}% of max ({max_val:.2f})")
 
         elif selected_filter == "Automatic Threshold":
             try:
-                thresh_val = threshold_triangle(image)
-                image[image <= thresh_val] = 0               
+                thresh_val = triangle_threshold(image)
+                image = apply_threshold(image, thresh_val)
                 logger.info(f"Applied Automatic Threshold (Triangle): > {thresh_val:.2f}")
                 QMessageBox.information(self, "Filter Applied", f"Automatic Triangle Threshold applied.\nValue: {thresh_val:.2f}")
             except Exception as e:
@@ -1407,7 +1147,7 @@ class MyMainWindow(QMainWindow):
                 1.0, 0.1, 50.0, 1
             )
             if ok:
-                image = gaussian(image, sigma=sigma, preserve_range=True)
+                image = apply_gaussian(image, sigma)
                 logger.info(f"Applied Gaussian blur: sigma={sigma}")
         
         elif selected_filter == "Median Filter":
@@ -1418,11 +1158,7 @@ class MyMainWindow(QMainWindow):
                 3, 1, 99, 2
             )
             if ok:
-                filtered_slices = [
-                    median_filter(image[z], size=size) 
-                    for z in range(image.shape[0])
-                ]
-                image = np.stack(filtered_slices, axis=0)
+                image = apply_median(image, size)
                 logger.info(f"Applied median filter: size={size}")
         
         else:
@@ -1703,26 +1439,13 @@ class MyMainWindow(QMainWindow):
             )
             return
         
-        # Create binary mask from ROI
-        slices, height, width = plasticity_image.shape
-        
-        # Create coordinate grid
-        y, x = np.meshgrid(np.arange(width), np.arange(height), indexing='xy')
-        points = np.vstack((x.ravel(), y.ravel())).T
-        
-        # Check which points are inside polygon
-        path = MPLPath(polygon)
-        mask = path.contains_points(points).reshape(height, width)
-        
-        # Expand mask to 3D (replicate for all Z slices)
-        expanded_mask = np.stack([mask] * slices, axis=0)
-        
+        # Create binary mask from ROI and apply it to every Z slice
+        mask = polygon_mask(vertices, plasticity_image.shape[1:])
+        slices = plasticity_image.shape[0]
         logger.info(f"ROI mask created: {np.sum(mask)} pixels, "
-                   f"{slices} slices = {np.sum(expanded_mask)} total voxels")
+                   f"{slices} slices = {np.sum(mask) * slices} total voxels")
         
-        # Apply mask to plasticity channel
-        masked_plasticity_image = np.copy(plasticity_image)
-        masked_plasticity_image[~expanded_mask] = 0
+        masked_plasticity_image = apply_mask(plasticity_image, mask)
         self.complexity_channel = masked_plasticity_image
         
         # Update display
@@ -1743,9 +1466,7 @@ class MyMainWindow(QMainWindow):
             return
         
         if fluo_image is not None:
-            masked_fluo_image = np.copy(fluo_image)
-            masked_fluo_image[~expanded_mask] = 0
-            self.fluor_channel = masked_fluo_image
+            self.fluor_channel = apply_mask(fluo_image, mask)
             logger.info("Fluorescence channel masked")
         else:
             self.fluor_channel = None
@@ -2113,7 +1834,7 @@ class MyMainWindow(QMainWindow):
             logger.info("Preparing masked images...")
             
             # Extract Z-range from complexity channel
-            complexity_subset = self.complexity_channel[z_start:z_end+1, :, :]
+            complexity_subset = crop_z(self.complexity_channel, z_start, z_end)
             logger.info(f"Complexity channel shape: {complexity_subset.shape}")
             logger.info(f"Intensity: {np.sum(complexity_subset):.2f}, "
                        f"Non-zero: {np.count_nonzero(complexity_subset)}")
@@ -2121,7 +1842,7 @@ class MyMainWindow(QMainWindow):
             # Extract Z-range from fluorescence channel (if exists)
             fluor_subset = None
             if self.fluor_channel is not None:
-                fluor_subset = self.fluor_channel[z_start:z_end+1, :, :]
+                fluor_subset = crop_z(self.fluor_channel, z_start, z_end)
                 logger.info(f"Fluorescence channel shape: {fluor_subset.shape}")
             
             return complexity_subset, fluor_subset
